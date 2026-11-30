@@ -3,9 +3,6 @@ const { AppError } = require('../middleware/errorHandler');
 const { THOUGHT_CATEGORIES, SOLVER_TYPES, THOUGHT_STATUSES, URGENCY_LEVELS } = require('../models/Thought');
 const { RESPONDER_TYPES } = require('../models/Reply');
 
-/**
- * Normalize descriptive OverThink category names to the canonical schema values.
- */
 const normalizeCategory = (value) => {
   if (typeof value !== 'string') return value;
   const v = value.trim().toLowerCase();
@@ -17,9 +14,6 @@ const normalizeCategory = (value) => {
   return v;
 };
 
-/**
- * Inspect express-validator results and forward formatted 400 error if invalid.
- */
 const handleValidation = (req, _res, next) => {
   const result = validationResult(req);
   if (result.isEmpty()) return next();
@@ -45,7 +39,7 @@ const registerRules = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail(),
+    .toLowerCase(),
   body('mobile')
     .optional({ values: 'falsy' })
     .customSanitizer((val) => String(val).replace(/\D/g, ''))
@@ -80,6 +74,109 @@ const loginRules = [
   handleValidation,
 ];
 
+const updateProfileRules = [
+  body('name')
+    .optional()
+    .trim()
+    .isLength({ min: 2, max: 100 })
+    .withMessage('Name must be between 2 and 100 characters'),
+  body('email')
+    .optional()
+    .trim()
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .toLowerCase(),
+  body('mobile')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (val === '' || val === null) return true;
+      const digits = String(val).replace(/\D/g, '');
+      if (digits.length < 10 || digits.length > 15) {
+        throw new Error('Mobile number must be between 10 and 15 digits');
+      }
+      return true;
+    }),
+  body('avatar')
+    .optional({ nullable: true })
+    .isString()
+    .withMessage('Avatar must be a string URL or image data')
+    .isLength({ max: 1000000 })
+    .withMessage('Profile photo is too large (max ~750 KB)')
+    .custom((val) => {
+      if (!val) return true;
+      const trimmed = val.trim();
+      if (
+        trimmed.startsWith('data:image/') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('http://')
+      ) {
+        return true;
+      }
+      throw new Error('Avatar must be a valid image data URL or HTTP(S) URL');
+    }),
+  body('headline')
+    .optional()
+    .trim()
+    .isLength({ max: 140 })
+    .withMessage('Headline cannot exceed 140 characters'),
+  body('bio')
+    .optional()
+    .trim()
+    .isLength({ max: 1000 })
+    .withMessage('Bio cannot exceed 1000 characters'),
+  body('location')
+    .optional()
+    .trim()
+    .isLength({ max: 120 })
+    .withMessage('Location cannot exceed 120 characters'),
+  body('responseTime')
+    .optional()
+    .trim()
+    .isLength({ max: 60 })
+    .withMessage('Response time cannot exceed 60 characters'),
+  body('hourlyRate')
+    .optional()
+    .custom((val) => {
+      if (val === '' || val === null || val === undefined) return true;
+      const num = Number(val);
+      if (Number.isNaN(num) || num < 0 || num > 100000) {
+        throw new Error('Hourly rate must be a valid non-negative amount');
+      }
+      return true;
+    }),
+  body('skills').optional().isArray().withMessage('Skills must be an array'),
+  body('services').optional().isArray().withMessage('Services must be an array'),
+  body('experience').optional().isArray().withMessage('Experience must be an array'),
+  body('education').optional().isArray().withMessage('Education must be an array'),
+  body('certifications').optional().isArray().withMessage('Certifications must be an array'),
+  body('portfolio').optional().isArray().withMessage('Portfolio must be an array'),
+  body('preferences').optional().isObject().withMessage('Preferences must be an object'),
+  handleValidation,
+];
+
+const resetPasswordRules = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email address is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .toLowerCase(),
+  body('mobile')
+    .trim()
+    .notEmpty()
+    .withMessage('Registered mobile number is required')
+    .customSanitizer((val) => String(val).replace(/\D/g, ''))
+    .isLength({ min: 10, max: 15 })
+    .withMessage('Mobile number must be between 10 and 15 digits'),
+  body('newPassword')
+    .notEmpty()
+    .withMessage('New password is required')
+    .isLength({ min: 6, max: 128 })
+    .withMessage('New password must be at least 6 characters'),
+  handleValidation,
+];
+
 const createThoughtRules = [
   body('name')
     .if((_val, { req }) => !req.user || req.body.name !== undefined)
@@ -95,7 +192,7 @@ const createThoughtRules = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail(),
+    .toLowerCase(),
   body('title')
     .optional()
     .trim()
@@ -252,7 +349,7 @@ const newsletterRules = [
     .withMessage('Email is required')
     .isEmail()
     .withMessage('Please provide a valid email address')
-    .normalizeEmail(),
+    .toLowerCase(),
   body('source')
     .optional()
     .trim()
@@ -264,6 +361,8 @@ const newsletterRules = [
 module.exports = {
   registerRules,
   loginRules,
+  updateProfileRules,
+  resetPasswordRules,
   createThoughtRules,
   listThoughtsRules,
   mongoIdParamRule,

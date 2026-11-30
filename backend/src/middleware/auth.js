@@ -2,9 +2,6 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { AppError } = require('./errorHandler');
 
-/**
- * Extract Bearer token from Authorization header if present.
- */
 const extractBearerToken = (req) => {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -13,9 +10,6 @@ const extractBearerToken = (req) => {
   return null;
 };
 
-/**
- * Require a valid JWT token and attach the user document to req.user.
- */
 const protect = async (req, _res, next) => {
   try {
     const token = extractBearerToken(req);
@@ -42,10 +36,6 @@ const protect = async (req, _res, next) => {
   }
 };
 
-/**
- * Optionally decode JWT if provided on public routes (e.g., POST /api/thoughts)
- * so authenticated users automatically link their thoughts to their account.
- */
 const optionalProtect = async (req, _res, next) => {
   try {
     const token = extractBearerToken(req);
@@ -60,15 +50,10 @@ const optionalProtect = async (req, _res, next) => {
     }
     return next();
   } catch (_err) {
-    // Ignore invalid/expired optional tokens on public routes
     return next();
   }
 };
 
-/**
- * Restrict route access to specific roles.
- * Treats 'client' as equivalent to 'user' when 'user' is allowed.
- */
 const restrictTo = (...roles) => {
   return (req, _res, next) => {
     if (!req.user) {

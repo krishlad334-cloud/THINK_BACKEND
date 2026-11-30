@@ -12,10 +12,6 @@ const buildUserNotificationFilter = (user) => {
   };
 };
 
-/**
- * GET /api/notifications
- * List notifications for the signed-in user and their role.
- */
 const getNotifications = async (req, res, next) => {
   try {
     const notifications = await Notification.find(buildUserNotificationFilter(req.user))
@@ -30,10 +26,6 @@ const getNotifications = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /api/notifications/:id/read
- * Mark a single notification as read.
- */
 const markNotificationRead = async (req, res, next) => {
   try {
     const notification = await Notification.findOneAndUpdate(
@@ -54,10 +46,6 @@ const markNotificationRead = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /api/notifications/read-all
- * Mark all notifications for the current user as read.
- */
 const markAllNotificationsRead = async (req, res, next) => {
   try {
     const result = await Notification.updateMany(

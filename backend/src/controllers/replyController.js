@@ -4,10 +4,6 @@ const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sendThoughtAnsweredEmail } = require('../utils/sendEmail');
 
-/**
- * POST /api/replies
- * Consultant/Admin endpoint to save a solution reply, mark thought answered, and notify user.
- */
 const createReply = async (req, res, next) => {
   try {
     const thoughtId = req.body.thought || req.body.thoughtId;
@@ -65,10 +61,6 @@ const createReply = async (req, res, next) => {
   }
 };
 
-/**
- * GET /api/replies/:thoughtId
- * Fetch all replies associated with a specific thought.
- */
 const getRepliesByThought = async (req, res, next) => {
   try {
     const thought = await Thought.findById(req.params.thoughtId).select('_id');

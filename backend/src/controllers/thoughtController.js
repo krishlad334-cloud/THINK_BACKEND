@@ -14,10 +14,6 @@ const isPrivilegedOrOwner = (reqUser, thought) => {
   return Boolean(thought.email && reqUser.email && thought.email.toLowerCase() === reqUser.email.toLowerCase());
 };
 
-/**
- * POST /api/thoughts
- * Public endpoint to submit a new thought/problem (linked to req.user when logged in).
- */
 const createThought = async (req, res, next) => {
   try {
     const name = (req.body.name || req.user?.name || '').trim();
@@ -40,7 +36,6 @@ const createThought = async (req, res, next) => {
       attachments: Array.isArray(req.body.attachments) ? req.body.attachments : [],
     });
 
-    // Notify consultants of incoming thought (non-fatal if notification insert fails)
     Notification.create({
       recipient: null,
       recipientRole: 'consultant',
@@ -61,10 +56,6 @@ const createThought = async (req, res, next) => {
   }
 };
 
-/**
- * GET /api/thoughts
- * Consultant/Admin endpoint to list thoughts with pagination and filters.
- */
 const getThoughts = async (req, res, next) => {
   try {
     const page = Number(req.query.page) || 1;
@@ -115,10 +106,6 @@ const getThoughts = async (req, res, next) => {
   }
 };
 
-/**
- * GET /api/thoughts/my
- * Authenticated endpoint for a user/client to view their own submitted thoughts & replies.
- */
 const getMyThoughts = async (req, res, next) => {
   try {
     const page = Number(req.query.page) || 1;
@@ -160,10 +147,6 @@ const getMyThoughts = async (req, res, next) => {
   }
 };
 
-/**
- * GET /api/thoughts/:id
- * Fetch a single thought and its replies. Masks submitter email for unauthenticated lookups.
- */
 const getThoughtById = async (req, res, next) => {
   try {
     const thought = await Thought.findById(req.params.id)
@@ -192,10 +175,6 @@ const getThoughtById = async (req, res, next) => {
   }
 };
 
-/**
- * POST /api/thoughts/:id/accept
- * Consultant/Admin accepts a thought and opens a 1-on-1 Conversation room.
- */
 const acceptThought = async (req, res, next) => {
   try {
     const thought = await Thought.findById(req.params.id).populate('user', 'name avatar');
@@ -274,10 +253,6 @@ const acceptThought = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /api/thoughts/:id/status
- * Consultant/Admin endpoint to update status and optional AI/structured solution details.
- */
 const updateThoughtStatus = async (req, res, next) => {
   try {
     const { status, solution, aiResponse, aiDiagnosticPlan } = req.body;
@@ -298,7 +273,6 @@ const updateThoughtStatus = async (req, res, next) => {
 
     await thought.save();
 
-    // Sync linked conversation status if one exists
     await Conversation.updateOne({ thought: thought._id }, { $set: { status } });
 
     return sendResponse(res, 200, `Thought status updated to ${status}.`, {

@@ -17,13 +17,13 @@ const buildRateLimiter = ({ windowMs, max, message }) =>
 
 const apiLimiter = buildRateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: 600,
   message: 'Too many API requests from this IP. Please try again later.',
 });
 
 const authLimiter = buildRateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: 30,
   message: 'Too many authentication attempts. Please try again in 15 minutes.',
 });
 

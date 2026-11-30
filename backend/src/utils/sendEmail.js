@@ -2,9 +2,6 @@ const nodemailer = require('nodemailer');
 
 let cachedTransporter = null;
 
-/**
- * Create and cache SMTP transporter only when credentials exist in env.
- */
 const getTransporter = () => {
   if (cachedTransporter) return cachedTransporter;
 
@@ -26,9 +23,6 @@ const getTransporter = () => {
   return cachedTransporter;
 };
 
-/**
- * Escape basic HTML entities before embedding user content inside email markup.
- */
 const escapeHtml = (str = '') =>
   String(str)
     .replace(/&/g, '&amp;')
@@ -37,10 +31,6 @@ const escapeHtml = (str = '') =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-/**
- * Send an email notification to the user when their thought is answered.
- * Gracefully skips if SMTP credentials are not configured so API requests still succeed.
- */
 const sendThoughtAnsweredEmail = async ({ to, name, thoughtMessage, replyMessage, responderName, thoughtId }) => {
   const transporter = getTransporter();
   if (!transporter) {

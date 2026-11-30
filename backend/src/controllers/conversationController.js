@@ -12,10 +12,6 @@ const isConversationParticipant = (conversation, user) => {
   );
 };
 
-/**
- * GET /api/conversations
- * List all 1-on-1 conversations belonging to the authenticated client or consultant.
- */
 const getConversations = async (req, res, next) => {
   try {
     const query =
@@ -35,10 +31,6 @@ const getConversations = async (req, res, next) => {
   }
 };
 
-/**
- * POST /api/conversations/:id/messages
- * Send a message inside an active 1-on-1 consultation conversation.
- */
 const sendMessage = async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);
@@ -89,10 +81,6 @@ const sendMessage = async (req, res, next) => {
   }
 };
 
-/**
- * PATCH /api/conversations/:id/read
- * Mark incoming messages from the other party as read.
- */
 const markConversationRead = async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);
@@ -124,10 +112,6 @@ const markConversationRead = async (req, res, next) => {
   }
 };
 
-/**
- * DELETE /api/conversations/:id/messages/:messageId
- * Delete a chat message authored by the requester (cannot delete original problem post).
- */
 const deleteMessage = async (req, res, next) => {
   try {
     const conversation = await Conversation.findById(req.params.id);

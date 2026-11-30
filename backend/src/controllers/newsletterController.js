@@ -1,10 +1,6 @@
 const Newsletter = require('../models/Newsletter');
 const { sendResponse } = require('../utils/response');
 
-/**
- * POST /api/newsletter
- * Subscribe an email address to OverThink updates.
- */
 const subscribeNewsletter = async (req, res, next) => {
   try {
     const email = req.body.email.toLowerCase();

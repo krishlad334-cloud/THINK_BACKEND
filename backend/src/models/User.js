@@ -3,6 +3,57 @@ const bcrypt = require('bcryptjs');
 
 const USER_ROLES = ['user', 'client', 'consultant', 'admin'];
 
+const serviceItemSchema = new mongoose.Schema(
+  {
+    id: { type: String, trim: true },
+    title: { type: String, required: true, trim: true, maxlength: 160 },
+    price: { type: Number, min: 0, default: 150 },
+    duration: { type: String, trim: true, maxlength: 80, default: '60 min Consultation' },
+  },
+  { _id: false }
+);
+
+const experienceItemSchema = new mongoose.Schema(
+  {
+    id: { type: String, trim: true },
+    company: { type: String, required: true, trim: true, maxlength: 120 },
+    role: { type: String, required: true, trim: true, maxlength: 120 },
+    period: { type: String, trim: true, maxlength: 80, default: '' },
+    description: { type: String, trim: true, maxlength: 500, default: '' },
+  },
+  { _id: false }
+);
+
+const educationItemSchema = new mongoose.Schema(
+  {
+    id: { type: String, trim: true },
+    school: { type: String, required: true, trim: true, maxlength: 160 },
+    degree: { type: String, required: true, trim: true, maxlength: 160 },
+    year: { type: String, trim: true, maxlength: 20, default: '' },
+  },
+  { _id: false }
+);
+
+const portfolioItemSchema = new mongoose.Schema(
+  {
+    id: { type: String, trim: true },
+    title: { type: String, required: true, trim: true, maxlength: 160 },
+    description: { type: String, trim: true, maxlength: 600, default: '' },
+    tag: { type: String, trim: true, maxlength: 60, default: 'Case Study' },
+    link: { type: String, trim: true, maxlength: 300, default: '' },
+  },
+  { _id: false }
+);
+
+const preferencesSchema = new mongoose.Schema(
+  {
+    inPlatformMasking: { type: Boolean, default: true },
+    timerAlerts: { type: Boolean, default: true },
+    emailNotifications: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: {
@@ -40,6 +91,7 @@ const userSchema = new mongoose.Schema(
     avatar: {
       type: String,
       trim: true,
+      maxlength: [1000000, 'Profile image payload is too large'],
       default: '',
     },
     headline: {
@@ -51,7 +103,13 @@ const userSchema = new mongoose.Schema(
     bio: {
       type: String,
       trim: true,
-      maxlength: 500,
+      maxlength: 1000,
+      default: '',
+    },
+    location: {
+      type: String,
+      trim: true,
+      maxlength: 120,
       default: '',
     },
     hourlyRate: {
@@ -59,13 +117,43 @@ const userSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    responseTime: {
+      type: String,
+      trim: true,
+      maxlength: 60,
+      default: '',
+    },
     skills: {
       type: [String],
       default: [],
     },
     services: {
+      type: [serviceItemSchema],
+      default: [],
+    },
+    experience: {
+      type: [experienceItemSchema],
+      default: [],
+    },
+    education: {
+      type: [educationItemSchema],
+      default: [],
+    },
+    certifications: {
       type: [String],
       default: [],
+    },
+    portfolio: {
+      type: [portfolioItemSchema],
+      default: [],
+    },
+    preferences: {
+      type: preferencesSchema,
+      default: () => ({
+        inPlatformMasking: true,
+        timerAlerts: true,
+        emailNotifications: true,
+      }),
     },
     isVerified: {
       type: Boolean,
@@ -85,7 +173,6 @@ const userSchema = new mongoose.Schema(
   }
 );
 
-// Hash password with bcrypt (12 salt rounds) before saving when modified
 userSchema.pre('save', async function hashPassword(next) {
   if (!this.isModified('password')) return next();
 
@@ -98,14 +185,10 @@ userSchema.pre('save', async function hashPassword(next) {
   }
 });
 
-/**
- * Verify a candidate plaintext password against the stored hash.
- */
 userSchema.methods.comparePassword = async function comparePassword(candidatePassword) {
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-// Ensure password is never leaked if a document is serialized directly
 userSchema.set('toJSON', {
   transform: (_doc, ret) => {
     delete ret.password;

@@ -10,7 +10,6 @@ const replySchema = new mongoose.Schema(
       required: [true, 'Thought reference is required'],
       index: true,
     },
-    // References a User when answered by a consultant/admin, or null when responderType is 'AI'
     responder: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
