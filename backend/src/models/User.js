@@ -155,6 +155,22 @@ const userSchema = new mongoose.Schema(
         emailNotifications: true,
       }),
     },
+    savedThoughts: {
+      type: [String],
+      default: [],
+    },
+    savedJobIds: {
+      type: [String],
+      default: [],
+    },
+    mutedThoughtIds: {
+      type: [String],
+      default: [],
+    },
+    resumeProfile: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     isVerified: {
       type: Boolean,
       default: true,

@@ -10,6 +10,9 @@ const replyRoutes = require('./routes/replyRoutes');
 const newsletterRoutes = require('./routes/newsletterRoutes');
 const conversationRoutes = require('./routes/conversationRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
+const uploadRoutes = require('./routes/uploadRoutes');
+const jobRoutes = require('./routes/jobRoutes');
+const callRoutes = require('./routes/callRoutes');
 const { apiLimiter } = require('./middleware/rateLimiters');
 const { AppError, notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const { sendResponse } = require('./utils/response');
@@ -47,11 +50,11 @@ const corsOptions = {
 
 app.set('trust proxy', 1);
 
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors(corsOptions));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 app.use('/api', apiLimiter);
 
@@ -78,6 +81,9 @@ app.use('/api/replies', replyRoutes);
 app.use('/api/newsletter', newsletterRoutes);
 app.use('/api/conversations', conversationRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/uploads', uploadRoutes);
+app.use('/api/jobs', jobRoutes);
+app.use('/api/calls', callRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

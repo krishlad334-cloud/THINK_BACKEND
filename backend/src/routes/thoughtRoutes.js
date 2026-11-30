@@ -6,6 +6,8 @@ const {
   getThoughtById,
   acceptThought,
   updateThoughtStatus,
+  toggleSaveThought,
+  toggleMuteThought,
 } = require('../controllers/thoughtController');
 const { protect, optionalProtect, restrictTo } = require('../middleware/auth');
 const { thoughtSubmitLimiter } = require('../middleware/rateLimiters');
@@ -24,5 +26,7 @@ router.get('/', protect, restrictTo('consultant', 'admin'), listThoughtsRules, g
 router.get('/:id', optionalProtect, mongoIdParamRule('id'), getThoughtById);
 router.post('/:id/accept', protect, restrictTo('consultant', 'admin'), mongoIdParamRule('id'), acceptThought);
 router.patch('/:id/status', protect, restrictTo('consultant', 'admin'), updateStatusRules, updateThoughtStatus);
+router.post('/:id/save', protect, mongoIdParamRule('id'), toggleSaveThought);
+router.patch('/:id/mute', protect, mongoIdParamRule('id'), toggleMuteThought);
 
 module.exports = router;

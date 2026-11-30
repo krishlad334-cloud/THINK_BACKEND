@@ -1,6 +1,7 @@
 const Thought = require('../models/Thought');
 const Conversation = require('../models/Conversation');
 const Notification = require('../models/Notification');
+const User = require('../models/User');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 
@@ -283,6 +284,56 @@ const updateThoughtStatus = async (req, res, next) => {
   }
 };
 
+const toggleSaveThought = async (req, res, next) => {
+  try {
+    const thoughtId = String(req.params.id || '').trim();
+    const currentSaved = Array.isArray(req.user.savedThoughts) ? req.user.savedThoughts : [];
+    const exists = currentSaved.includes(thoughtId);
+    const nextSaved = exists
+      ? currentSaved.filter((id) => id !== thoughtId)
+      : [...currentSaved, thoughtId];
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { savedThoughts: nextSaved } },
+      { new: true }
+    );
+
+    return sendResponse(res, 200, exists ? 'Bookmark removed.' : 'Thought bookmarked.', {
+      thoughtId,
+      isSaved: !exists,
+      savedThoughts: updatedUser.savedThoughts,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const toggleMuteThought = async (req, res, next) => {
+  try {
+    const thoughtId = String(req.params.id || '').trim();
+    const currentMuted = Array.isArray(req.user.mutedThoughtIds) ? req.user.mutedThoughtIds : [];
+    const exists = currentMuted.includes(thoughtId);
+    const nextMuted = exists
+      ? currentMuted.filter((id) => id !== thoughtId)
+      : [...currentMuted, thoughtId];
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { mutedThoughtIds: nextMuted } },
+      { new: true }
+    );
+
+    return sendResponse(res, 200, exists ? 'Thought unmuted.' : 'Thought muted.', {
+      thoughtId,
+      isMuted: !exists,
+      mutedThoughtIds: updatedUser.mutedThoughtIds,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
 module.exports = {
   createThought,
   getThoughts,
@@ -290,4 +341,6 @@ module.exports = {
   getThoughtById,
   acceptThought,
   updateThoughtStatus,
+  toggleSaveThought,
+  toggleMuteThought,
 };

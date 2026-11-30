@@ -47,6 +47,8 @@ const messageSchema = new mongoose.Schema(
         {
           name: { type: String, trim: true },
           size: { type: String, trim: true },
+          type: { type: String, trim: true, default: 'document' },
+          url: { type: String, trim: true, default: '' },
         },
       ],
       default: [],

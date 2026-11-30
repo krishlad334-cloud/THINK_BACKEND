@@ -349,6 +349,18 @@ const updateMe = async (req, res, next) => {
     if (req.body.isVerified !== undefined) {
       setUpdates.isVerified = Boolean(req.body.isVerified);
     }
+    if (req.body.resumeProfile !== undefined) {
+      setUpdates.resumeProfile = req.body.resumeProfile || null;
+    }
+    if (req.body.savedThoughts !== undefined) {
+      setUpdates.savedThoughts = sanitizeStringArray(req.body.savedThoughts, 500, 80);
+    }
+    if (req.body.savedJobIds !== undefined) {
+      setUpdates.savedJobIds = sanitizeStringArray(req.body.savedJobIds, 500, 80);
+    }
+    if (req.body.mutedThoughtIds !== undefined) {
+      setUpdates.mutedThoughtIds = sanitizeStringArray(req.body.mutedThoughtIds, 500, 80);
+    }
 
     const updateQuery = {};
     if (Object.keys(setUpdates).length > 0) {
