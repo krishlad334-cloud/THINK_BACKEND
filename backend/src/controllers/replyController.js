@@ -49,7 +49,9 @@ const createReply = async (req, res, next) => {
       emailNotification = { sent: false, skipped: false, error: emailErr.message };
     }
 
-    await reply.populate('responder', 'name role');
+    await reply.populate('responder', 'name role avatar');
+    await thought.populate('user', 'name email role avatar');
+    await thought.populate('assignedConsultant', 'name role avatar');
 
     return sendResponse(res, 201, 'Reply submitted and thought marked as answered.', {
       reply,

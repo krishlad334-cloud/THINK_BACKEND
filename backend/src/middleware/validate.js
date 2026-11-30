@@ -7,8 +7,20 @@ const normalizeCategory = (value) => {
   if (typeof value !== 'string') return value;
   const v = value.trim().toLowerCase();
   if (THOUGHT_CATEGORIES.includes(v)) return v;
-  if (v.includes('business') || v.includes('strategy') || v.includes('startup')) return 'business';
-  if (v.includes('career') || v.includes('job') || v.includes('growth')) return 'career';
+  if (
+    v.includes('business') ||
+    v.includes('strategy') ||
+    v.includes('startup') ||
+    v.includes('product') ||
+    v.includes('marketing') ||
+    v.includes('technology') ||
+    v.includes('it')
+  ) {
+    return 'business';
+  }
+  if (v.includes('career') || v.includes('job') || v.includes('growth') || v.includes('education') || v.includes('learning')) {
+    return 'career';
+  }
   if (v.includes('personal') || v.includes('mindset') || v.includes('life')) return 'personal';
   if (v.includes('general')) return 'other';
   return v;

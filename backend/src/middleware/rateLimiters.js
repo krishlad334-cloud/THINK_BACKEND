@@ -17,7 +17,7 @@ const buildRateLimiter = ({ windowMs, max, message }) =>
 
 const apiLimiter = buildRateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 600,
+  max: 2000,
   message: 'Too many API requests from this IP. Please try again later.',
 });
 

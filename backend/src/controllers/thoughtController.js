@@ -46,6 +46,9 @@ const createThought = async (req, res, next) => {
       thought: thought._id,
     }).catch((err) => console.warn('[Notification Error]', err.message));
 
+    await thought.populate('user', 'name email role avatar');
+    await thought.populate('assignedConsultant', 'name role avatar');
+
     return sendResponse(
       res,
       201,
@@ -125,11 +128,12 @@ const getMyThoughts = async (req, res, next) => {
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
+        .populate('user', 'name email role avatar')
         .populate('assignedConsultant', 'name role avatar')
         .populate({
           path: 'replies',
           options: { sort: { createdAt: 1 } },
-          populate: { path: 'responder', select: 'name role' },
+          populate: { path: 'responder', select: 'name role avatar' },
         }),
       Thought.countDocuments(filter),
     ]);
@@ -243,6 +247,9 @@ const acceptThought = async (req, res, next) => {
         conversation: conversation._id,
       }).catch((err) => console.warn('[Notification Error]', err.message));
     }
+
+    await thought.populate('user', 'name email role avatar');
+    await thought.populate('assignedConsultant', 'name role avatar');
 
     return sendResponse(res, 201, 'OverThink accepted and consultation room created.', {
       thought,
