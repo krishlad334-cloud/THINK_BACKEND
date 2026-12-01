@@ -151,17 +151,17 @@ You can deploy automatically using the root `render.yaml` Blueprint or manually:
    - `EMAIL_FROM` = `OverThink <no-reply@yourdomain.com>` (verified sender in Resend/Brevo)
    - `RESEND_API_KEY` or `BREVO_API_KEY` = your HTTPS email API key (or `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS` if using `smtp`)
    *(Render automatically sets `PORT`; do not hardcode a different `PORT`.)*
-4. Deploy and verify `https://<your-render-service>.onrender.com/health` returns `200 OK`.
+4. Deploy and verify `https://overthink-backend.onrender.com/health` returns `200 OK`.
 
 ### 3. Update Frontend URL & Redeploy Vercel
 - **React/Vite frontend on Vercel (`https://thinkhere.vercel.app/`)**:
   1. Go to **Vercel Dashboard -> Project Settings -> Environment Variables**.
-  2. Set `VITE_API_URL` = `https://<your-render-service>.onrender.com/api`.
+  2. Set `VITE_API_URL` = `https://overthink-backend.onrender.com/api`.
   3. Save and open **Deployments -> ... -> Redeploy** (required so Vite bakes the updated `VITE_API_URL` into the production build).
 - **Static fallback frontend (`frontend/`)**:
-  - Update `PRODUCTION_API_URL` at the top of `frontend/js/api.js` to `https://<your-render-service>.onrender.com/api`.
+  - `PRODUCTION_API_URL` at the top of `frontend/js/api.js` is set to `https://overthink-backend.onrender.com/api`.
 
 ### 4. Keep the Backend Awake
 Render Free Web Services spin down after **15 minutes** of inactivity (causing ~30–60s cold starts):
-- **Free option (UptimeRobot)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pointing to `https://<your-render-service>.onrender.com/health` with a **5-minute** interval. Because `/health` does not touch MongoDB and sits outside the `/api` rate limiter, it keeps the container warm without database overhead.
+- **Free option (UptimeRobot)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pointing to `https://overthink-backend.onrender.com/health` with a **5-minute** interval. Because `/health` does not touch MongoDB and sits outside the `/api` rate limiter, it keeps the container warm without database overhead.
 - **Paid alternative (Render Starter+)**: Upgrading your Render Web Service from **Free** to **Starter** or higher keeps the instance running 24/7 with zero spin-down or cold-start delays.

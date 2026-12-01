@@ -4,10 +4,9 @@
  */
 (function (global) {
   // ============================================================================
-  // PRODUCTION BACKEND URL — replace with your live Render Web Service URL
-  // Example: 'https://overthink-backend.onrender.com/api'
+  // PRODUCTION BACKEND URL — live Render Web Service URL
   // ============================================================================
-  const PRODUCTION_API_URL = 'https://YOUR-RENDER-SERVICE.onrender.com/api';
+  const PRODUCTION_API_URL = 'https://overthink-backend.onrender.com/api';
 
   const isLocalHost =
     window.location.hostname === 'localhost' ||

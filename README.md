@@ -61,10 +61,10 @@ Set these **Environment Variables** in Render:
 
 ### 3. Update Frontend API URL & Redeploy Vercel
 1. In your Vercel project for `https://thinkhere.vercel.app/`, open **Settings -> Environment Variables** and set:
-   - `VITE_API_URL` = `https://<your-render-service>.onrender.com/api`
+   - `VITE_API_URL` = `https://overthink-backend.onrender.com/api`
 2. Go to **Deployments -> ... -> Redeploy** so Vite rebuilds with the new environment variable.
-3. If serving `frontend/` statically, update `PRODUCTION_API_URL` in `frontend/js/api.js` to `https://<your-render-service>.onrender.com/api`.
+3. If serving `frontend/` statically, `PRODUCTION_API_URL` in `frontend/js/api.js` is set to `https://overthink-backend.onrender.com/api`.
 
 ### 4. Keep-Alive (Preventing Render Free-Tier Sleep)
-- **UptimeRobot (Free)**: Add an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) targeting `https://<your-render-service>.onrender.com/health` every **5 minutes** (`GET`, expects `200 OK`). `/health` is lightweight (no DB query) and exempt from `/api` rate limits.
+- **UptimeRobot (Free)**: Add an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) targeting `https://overthink-backend.onrender.com/health` every **5 minutes** (`GET`, expects `200 OK`). `/health` is lightweight (no DB query) and exempt from `/api` rate limits.
 - **Render Paid Plan Alternative**: Upgrade your Render Web Service to **Starter** (or higher) for always-on execution without idle spin-down.

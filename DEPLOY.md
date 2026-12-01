@@ -48,13 +48,13 @@ You can use the root `render.yaml` Blueprint or configure manually in [Render](h
 ## 3. Update Frontend URL & Redeploy Vercel
 
 1. In **Vercel Dashboard -> Settings -> Environment Variables**, add/update:
-   - `VITE_API_URL` = `https://<your-render-service>.onrender.com/api`
+   - `VITE_API_URL` = `https://overthink-backend.onrender.com/api`
 2. Go to **Deployments -> ... -> Redeploy** so Vite rebuilds with `VITE_API_URL`.
-3. If deploying `frontend/`, replace `PRODUCTION_API_URL` in `frontend/js/api.js` with `https://<your-render-service>.onrender.com/api`.
+3. In `frontend/js/api.js`, `PRODUCTION_API_URL` is configured as `https://overthink-backend.onrender.com/api`.
 
 ---
 
 ## 4. Keep-Alive (UptimeRobot vs Render Paid Plan)
 
-- **UptimeRobot (Free)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pinging `https://<your-render-service>.onrender.com/health` every **5 minutes**. `/health` returns `200 OK` without querying MongoDB.
+- **UptimeRobot (Free)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pinging `https://overthink-backend.onrender.com/health` every **5 minutes**. `/health` returns `200 OK` without querying MongoDB.
 - **Render Paid Plan**: Upgrading to Render **Starter** (or higher) eliminates the 15-minute idle spin-down completely.
