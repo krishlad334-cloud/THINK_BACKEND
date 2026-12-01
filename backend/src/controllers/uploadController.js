@@ -55,7 +55,7 @@ const createUpload = async (req, res, next) => {
         mimeType: doc.mimeType,
         size: doc.sizeLabel,
         type: doc.type,
-        url: `/uploads/${doc._id}`,
+        url: `/api/uploads/${doc._id}`,
       },
     });
   } catch (err) {

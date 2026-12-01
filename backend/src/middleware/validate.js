@@ -1,5 +1,6 @@
 const { body, param, query, validationResult } = require('express-validator');
 const { AppError } = require('../middleware/errorHandler');
+const { USER_ROLES } = require('../models/User');
 const { THOUGHT_CATEGORIES, SOLVER_TYPES, THOUGHT_STATUSES, URGENCY_LEVELS } = require('../models/Thought');
 const { RESPONDER_TYPES } = require('../models/Reply');
 
@@ -163,6 +164,31 @@ const updateProfileRules = [
   body('certifications').optional().isArray().withMessage('Certifications must be an array'),
   body('portfolio').optional().isArray().withMessage('Portfolio must be an array'),
   body('preferences').optional().isObject().withMessage('Preferences must be an object'),
+  body('role')
+    .optional()
+    .trim()
+    .toLowerCase()
+    .isIn(USER_ROLES)
+    .withMessage(`Role must be one of: ${USER_ROLES.join(', ')}`),
+  body('isVerified').optional().isBoolean().withMessage('isVerified must be a boolean'),
+  body('assessmentPassed').optional().isBoolean().withMessage('assessmentPassed must be a boolean'),
+  body('assessmentScore')
+    .optional()
+    .isString()
+    .trim()
+    .isLength({ max: 50 })
+    .withMessage('assessmentScore cannot exceed 50 characters'),
+  handleValidation,
+];
+
+const forgotPasswordRules = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email address is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .toLowerCase(),
   handleValidation,
 ];
 
@@ -174,13 +200,17 @@ const resetPasswordRules = [
     .isEmail()
     .withMessage('Please provide a valid email address')
     .toLowerCase(),
-  body('mobile')
-    .trim()
-    .notEmpty()
-    .withMessage('Registered mobile number is required')
-    .customSanitizer((val) => String(val).replace(/\D/g, ''))
-    .isLength({ min: 10, max: 15 })
-    .withMessage('Mobile number must be between 10 and 15 digits'),
+  body('code')
+    .custom((value, { req }) => {
+      const raw = String(value ?? req.body.token ?? '').trim();
+      if (!raw) {
+        throw new Error('Password reset code is required');
+      }
+      if (raw.length < 4 || raw.length > 128) {
+        throw new Error('Invalid password reset code format');
+      }
+      return true;
+    }),
   body('newPassword')
     .notEmpty()
     .withMessage('New password is required')
@@ -374,6 +404,7 @@ module.exports = {
   registerRules,
   loginRules,
   updateProfileRules,
+  forgotPasswordRules,
   resetPasswordRules,
   createThoughtRules,
   listThoughtsRules,

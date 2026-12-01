@@ -1,20 +1,34 @@
 /**
  * OverThink Frontend API Client
- * Single source of truth for API_BASE_URL, JWT storage, and fetch helpers.
+ * Single source of truth for API_BASE_URL, JWT storage, Render wake-up handling, and fetch helpers.
  */
 (function (global) {
+  // ============================================================================
+  // PRODUCTION BACKEND URL — replace with your live Render Web Service URL
+  // Example: 'https://overthink-backend.onrender.com/api'
+  // ============================================================================
+  const PRODUCTION_API_URL = 'https://YOUR-RENDER-SERVICE.onrender.com/api';
+
   const isLocalHost =
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1' ||
     window.location.protocol === 'file:';
 
-  // Update the production URL below once your backend is deployed (e.g., Render or Railway)
   const API_BASE_URL = isLocalHost
     ? 'http://localhost:5000/api'
-    : 'https://overthink-api.onrender.com/api';
+    : PRODUCTION_API_URL;
 
+  const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
   const TOKEN_KEY = 'overthink_jwt_token';
   const USER_KEY = 'overthink_auth_user';
+
+  const WAKEUP_NOTICE_DELAY_MS = 3500;
+  const WAKEUP_RETRY_DELAY_MS = 7000;
+  const REQUEST_TIMEOUT_MS = 18000;
+  const WAKEUP_STATUS_CODES = new Set([502, 503, 504]);
+
+  let hasBackendResponded = false;
+  let hasAttemptedFirstRetry = false;
 
   const getToken = () => localStorage.getItem(TOKEN_KEY);
 
@@ -37,8 +51,77 @@
     localStorage.removeItem(USER_KEY);
   };
 
+  const resolveAssetUrl = (pathOrUrl = '') => {
+    const trimmed = String(pathOrUrl || '').trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
+      return trimmed;
+    }
+    return `${API_ORIGIN}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+  };
+
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const getOrCreateWakeBanner = () => {
+    let banner = document.getElementById('overthinkWakeBanner');
+    if (banner) return banner;
+
+    banner = document.createElement('div');
+    banner.id = 'overthinkWakeBanner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    banner.style.cssText = [
+      'display: none',
+      'background: rgba(251, 191, 36, 0.14)',
+      'border-bottom: 1px solid rgba(251, 191, 36, 0.35)',
+      'color: #fde68a',
+      'padding: 10px 20px',
+      'font-size: 0.9rem',
+      'text-align: center',
+    ].join('; ');
+
+    const navbar = document.querySelector('.navbar');
+    if (navbar && navbar.parentNode) {
+      navbar.parentNode.insertBefore(banner, navbar.nextSibling);
+    } else if (document.body) {
+      document.body.prepend(banner);
+    }
+    return banner;
+  };
+
+  const showWakeBanner = (message) => {
+    const banner = getOrCreateWakeBanner();
+    banner.textContent = message;
+    banner.style.display = 'block';
+    window.dispatchEvent(new CustomEvent('overthink:wakeup', { detail: { waking: true, message } }));
+  };
+
+  const hideWakeBanner = () => {
+    const banner = document.getElementById('overthinkWakeBanner');
+    if (banner) {
+      banner.style.display = 'none';
+      banner.textContent = '';
+    }
+    window.dispatchEvent(new CustomEvent('overthink:wakeup', { detail: { waking: false, message: '' } }));
+  };
+
+  const fetchWithTimeout = async (url, fetchOptions) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      return await fetch(url, {
+        ...fetchOptions,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
   /**
    * Perform a JSON fetch request with optional JWT Authorization header.
+   * Automatically shows a wake-up notice and retries the first cold-start failure once after 7s.
    */
   const apiRequest = async (endpoint, options = {}) => {
     const token = getToken();
@@ -51,10 +134,60 @@
       headers.Authorization = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      ...options,
-      headers,
-    });
+    const requestUrl = `${API_BASE_URL}${endpoint}`;
+    const fetchOptions = { ...options, headers };
+
+    let slowNoticeTimer = null;
+    if (!hasBackendResponded) {
+      slowNoticeTimer = setTimeout(() => {
+        showWakeBanner(
+          'Backend server is waking up (free hosting spins down after inactivity). Please wait a moment...'
+        );
+      }, WAKEUP_NOTICE_DELAY_MS);
+    }
+
+    let response;
+    try {
+      try {
+        response = await fetchWithTimeout(requestUrl, fetchOptions);
+        if (WAKEUP_STATUS_CODES.has(response.status) && !hasBackendResponded && !hasAttemptedFirstRetry) {
+          throw Object.assign(new Error(`Server waking up (HTTP ${response.status})`), {
+            isWakeRetryable: true,
+          });
+        }
+      } catch (err) {
+        const isNetworkOrTimeout =
+          err?.isWakeRetryable || err?.name === 'AbortError' || err instanceof TypeError;
+
+        if (!hasBackendResponded && !hasAttemptedFirstRetry && isNetworkOrTimeout) {
+          hasAttemptedFirstRetry = true;
+          showWakeBanner(
+            `Backend server is waking up (Render free plan sleeps when idle) — retrying automatically in ${
+              WAKEUP_RETRY_DELAY_MS / 1000
+            } seconds...`
+          );
+          await wait(WAKEUP_RETRY_DELAY_MS);
+          response = await fetchWithTimeout(requestUrl, fetchOptions);
+        } else {
+          throw err;
+        }
+      }
+    } catch (networkErr) {
+      if (slowNoticeTimer) clearTimeout(slowNoticeTimer);
+      hideWakeBanner();
+      const friendlyMessage =
+        networkErr?.name === 'AbortError'
+          ? 'The server is still starting up. Please try again in a few seconds.'
+          : 'Unable to reach the backend server right now. If this is the first visit, it may still be waking up — please retry shortly.';
+      throw new Error(friendlyMessage);
+    }
+
+    if (slowNoticeTimer) clearTimeout(slowNoticeTimer);
+
+    if (!WAKEUP_STATUS_CODES.has(response.status)) {
+      hasBackendResponded = true;
+      hideWakeBanner();
+    }
 
     const payload = await response.json().catch(() => ({
       success: false,
@@ -74,6 +207,8 @@
 
   const OverThinkAPI = {
     API_BASE_URL,
+    API_ORIGIN,
+    resolveAssetUrl,
     getToken,
     getStoredUser,
     setSession,

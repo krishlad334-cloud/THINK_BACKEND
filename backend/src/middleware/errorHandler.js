@@ -52,8 +52,12 @@ const errorHandler = (err, _req, res, _next) => {
     statusCode = 403;
   }
 
-  if (process.env.NODE_ENV !== 'production' && statusCode >= 500) {
-    console.error('[Server Error]', err);
+  if (statusCode >= 500) {
+    if (process.env.NODE_ENV === 'production') {
+      console.error('[Server Error]', err.message);
+    } else {
+      console.error('[Server Error]', err);
+    }
   }
 
   return res.status(statusCode).json({

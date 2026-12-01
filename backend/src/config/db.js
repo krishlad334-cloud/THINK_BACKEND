@@ -1,29 +1,51 @@
 const mongoose = require('mongoose');
 
-const connectDB = async () => {
-  const uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/overthink';
+let listenersRegistered = false;
+
+const registerConnectionListeners = () => {
+  if (listenersRegistered) return;
+  listenersRegistered = true;
+
+  mongoose.connection.on('error', (err) => {
+    console.error('MongoDB runtime error:', err.message);
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    console.warn('MongoDB disconnected.');
+  });
+
+  mongoose.connection.on('reconnected', () => {
+    console.log('MongoDB reconnected.');
+  });
+};
+
+const connectDB = async ({ exitOnFailure = true } = {}) => {
+  const uri = process.env.MONGO_URI;
+
+  if (!uri || !String(uri).trim()) {
+    console.error('FATAL: MONGO_URI is not set in environment variables.');
+    process.exit(1);
+  }
+
+  registerConnectionListeners();
 
   try {
     mongoose.set('strictQuery', true);
 
     const conn = await mongoose.connect(uri, {
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 10000,
     });
 
-    console.log(`MongoDB connected: ${conn.connection.host}:${conn.connection.port}/${conn.connection.name}`);
-
-    mongoose.connection.on('error', (err) => {
-      console.error('MongoDB runtime error:', err.message);
-    });
-
-    mongoose.connection.on('disconnected', () => {
-      console.warn('MongoDB disconnected.');
-    });
+    const portPart = conn.connection.port ? `:${conn.connection.port}` : '';
+    console.log(`MongoDB connected: ${conn.connection.host}${portPart}/${conn.connection.name}`);
 
     return conn;
   } catch (err) {
     console.error('MongoDB connection failed:', err.message);
-    process.exit(1);
+    if (exitOnFailure) {
+      process.exit(1);
+    }
+    throw err;
   }
 };
 

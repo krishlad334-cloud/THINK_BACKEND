@@ -1,10 +1,35 @@
 /**
- * Drop-in API client for the OverThink React + Vite frontend (http://localhost:5173)
+ * Drop-in API client for the OverThink React + Vite frontend (https://thinkhere.vercel.app)
  * Save inside your React project as: src/lib/api.js
- * Set VITE_API_URL=http://localhost:5000/api in your React project's .env.local
+ *
+ * Environment configuration:
+ * - Local development (.env.local):
+ *     VITE_API_URL=http://localhost:5000/api
+ * - Production (Vercel Project Settings -> Environment Variables, then Redeploy):
+ *     VITE_API_URL=https://<your-render-service>.onrender.com/api
+ *
+ * Note: Trailing slashes are trimmed automatically. Upload endpoints return paths
+ * under `/api/uploads/<id>`; use `resolveAssetUrl(upload.url)` to prepend the backend origin.
  */
-const API_BASE_URL = import.meta.env?.VITE_API_URL || 'http://localhost:5000/api';
+const normalizeApiBaseUrl = (rawUrl) => {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+};
+
+const API_BASE_URL =
+  normalizeApiBaseUrl(import.meta.env?.VITE_API_URL) || 'http://localhost:5000/api';
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 const TOKEN_STORAGE_KEY = 'overthink_jwt_token';
+
+export const resolveAssetUrl = (pathOrUrl = '') => {
+  const trimmed = String(pathOrUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
+    return trimmed;
+  }
+  return `${API_ORIGIN}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+};
 
 export const getAuthToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
 
@@ -54,6 +79,10 @@ export const overthinkApi = {
     if (res.data?.token) setAuthToken(res.data.token);
     return res;
   },
+  forgotPassword: (email) =>
+    apiRequest('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+  resetPassword: (body) =>
+    apiRequest('/auth/reset-password', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => setAuthToken(null),
   getMe: () => apiRequest('/auth/me'),
   updateMe: (body) => apiRequest('/auth/me', { method: 'PATCH', body: JSON.stringify(body) }),

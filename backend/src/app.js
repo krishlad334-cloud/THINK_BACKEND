@@ -19,25 +19,34 @@ const { sendResponse } = require('./utils/response');
 
 const app = express();
 
+const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/thinkhere-[a-zA-Z0-9-]+\.vercel\.app$/;
+
 const parseAllowedOrigins = () => {
-  const raw =
-    process.env.CLIENT_URL ||
-    'https://thinkhere.vercel.app,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5500,http://127.0.0.1:5500';
+  const raw = process.env.CLIENT_URL || '';
   return raw
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 };
 
+const isOriginAllowed = (origin) => {
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const allowedOrigins = parseAllowedOrigins();
+
+  if (allowedOrigins.includes(normalizedOrigin)) {
+    return true;
+  }
+
+  return VERCEL_PREVIEW_ORIGIN_REGEX.test(normalizedOrigin);
+};
+
 const corsOptions = {
   origin: (origin, callback) => {
-    const allowedOrigins = parseAllowedOrigins();
     if (!origin) {
       return callback(null, true);
     }
 
-    const normalizedOrigin = origin.replace(/\/+$/, '');
-    if (allowedOrigins.includes(normalizedOrigin)) {
+    if (isOriginAllowed(origin)) {
       return callback(null, true);
     }
 
@@ -46,19 +55,18 @@ const corsOptions = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
+  optionsSuccessStatus: 204,
 };
 
-app.set('trust proxy', 1);
+const lightweightHealthHandler = (_req, res) => {
+  return sendResponse(res, 200, 'OverThink server is healthy.', {
+    status: 'ok',
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+};
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors(corsOptions));
-app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
-app.use('/api', apiLimiter);
-
-app.get('/api/health', (_req, res) => {
+const apiHealthHandler = (_req, res) => {
   const dbReadyState = mongoose.connection.readyState;
   const dbStatusMap = {
     0: 'disconnected',
@@ -73,7 +81,22 @@ app.get('/api/health', (_req, res) => {
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
-});
+};
+
+app.set('trust proxy', 1);
+
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Lightweight health check (no DB touch) + detailed API health check (before rate limiter)
+app.get('/health', lightweightHealthHandler);
+app.get('/api/health', apiHealthHandler);
+
+app.use('/api', apiLimiter);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/thoughts', thoughtRoutes);

@@ -101,12 +101,19 @@
 
   let authMode = 'login';
 
+  window.addEventListener('overthink:wakeup', (event) => {
+    if (event.detail?.waking && healthText && healthDot) {
+      healthDot.className = 'dot offline';
+      healthText.textContent = 'Waking up server...';
+    }
+  });
+
   const checkHealth = async () => {
     try {
       const res = await api.healthCheck();
       const dbOk = res.data?.database === 'connected';
       healthDot.className = `dot ${dbOk ? 'online' : 'offline'}`;
-      healthText.textContent = dbOk ? 'API & MongoDB Connected' : 'API Up (DB Disconnected)';
+      healthText.textContent = dbOk ? 'API & MongoDB Connected' : 'API Up (DB Connecting)';
     } catch (_err) {
       healthDot.className = 'dot offline';
       healthText.textContent = 'Backend Offline';
