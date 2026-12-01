@@ -42,6 +42,11 @@ const connectDB = async ({ exitOnFailure = true } = {}) => {
     return conn;
   } catch (err) {
     console.error('MongoDB connection failed:', err.message);
+    if (process.env.NODE_ENV === 'production') {
+      console.error(
+        'Hint: Verify MONGO_URI on Render uses your mongodb+srv:// Atlas URI (not localhost) and MongoDB Atlas Network Access allows 0.0.0.0/0.'
+      );
+    }
     if (exitOnFailure) {
       process.exit(1);
     }

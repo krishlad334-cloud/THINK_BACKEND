@@ -98,6 +98,19 @@ app.get('/api/health', apiHealthHandler);
 
 app.use('/api', apiLimiter);
 
+// Fail fast with 503 if MongoDB is not connected instead of waiting 10s on Mongoose query buffering
+app.use('/api', (req, _res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    return next(
+      new AppError(
+        'Database is connecting or unavailable. Please try again in a few seconds.',
+        503
+      )
+    );
+  }
+  return next();
+});
+
 app.use('/api/auth', authRoutes);
 app.use('/api/thoughts', thoughtRoutes);
 app.use('/api/replies', replyRoutes);

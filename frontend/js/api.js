@@ -23,7 +23,7 @@
 
   const WAKEUP_NOTICE_DELAY_MS = 3500;
   const WAKEUP_RETRY_DELAY_MS = 7000;
-  const REQUEST_TIMEOUT_MS = 18000;
+  const REQUEST_TIMEOUT_MS = 45000;
   const WAKEUP_STATUS_CODES = new Set([502, 503, 504]);
 
   let hasBackendResponded = false;
