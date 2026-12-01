@@ -10,8 +10,8 @@ const HOST = '0.0.0.0';
 const DB_MAX_RETRIES = 5;
 const DB_RETRY_DELAY_MS = 5000;
 
-if (!process.env.MONGO_URI || !String(process.env.MONGO_URI).trim()) {
-  console.error('FATAL: MONGO_URI is not set in environment variables. Set MONGO_URI before starting the server.');
+if (!connectDB.getMongoUri()) {
+  console.error('FATAL: MONGO_URI (or MONGODB_URI) is not set in environment variables. Set MONGO_URI before starting the server.');
   process.exit(1);
 }
 
@@ -30,10 +30,14 @@ const connectWithRetry = async (attempt = 1) => {
   try {
     await connectDB({ exitOnFailure: false });
   } catch (err) {
-    if (attempt >= DB_MAX_RETRIES) {
-      console.error(
-        `MongoDB connection failed after ${DB_MAX_RETRIES} attempts (${err.message}). Exiting so the process manager can restart.`
-      );
+    const misconfiguredRenderLocalhost =
+      Boolean(process.env.RENDER) && connectDB.isLocalMongoUri(connectDB.getMongoUri());
+
+    if (misconfiguredRenderLocalhost || attempt >= DB_MAX_RETRIES) {
+      const reason = misconfiguredRenderLocalhost
+        ? `MongoDB URI points to localhost on Render (${err.message}).`
+        : `MongoDB connection failed after ${DB_MAX_RETRIES} attempts (${err.message}).`;
+      console.error(`${reason} Exiting so the process manager can restart.`);
       await shutdown('DB_RETRY_EXHAUSTED', 1);
       return;
     }
