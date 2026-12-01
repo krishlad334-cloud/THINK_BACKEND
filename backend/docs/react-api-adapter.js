@@ -9,7 +9,7 @@
  *     VITE_API_URL=https://overthink-backend.onrender.com/api
  *
  * Note: Trailing slashes are trimmed automatically. Upload endpoints return paths
- * under `/api/uploads/<id>`; use `resolveAssetUrl(upload.url)` to prepend the backend origin.
+ * under `/uploads/<id>`; use `resolveAssetUrl(upload.url)` to prepend `API_BASE_URL`.
  */
 const normalizeApiBaseUrl = (rawUrl) => {
   const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
@@ -25,10 +25,16 @@ const TOKEN_STORAGE_KEY = 'overthink_jwt_token';
 export const resolveAssetUrl = (pathOrUrl = '') => {
   const trimmed = String(pathOrUrl || '').trim();
   if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
+  if (/^(https?:\/\/|data:|blob:)/i.test(trimmed)) {
     return trimmed;
   }
-  return `${API_ORIGIN}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+  if (trimmed.startsWith('/api/uploads/') || trimmed.startsWith('/api/')) {
+    return `${API_ORIGIN}${trimmed}`;
+  }
+  if (trimmed.startsWith('/uploads/')) {
+    return `${API_BASE_URL}${trimmed}`;
+  }
+  return `${API_BASE_URL}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
 };
 
 export const getAuthToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -79,8 +85,6 @@ export const overthinkApi = {
     if (res.data?.token) setAuthToken(res.data.token);
     return res;
   },
-  forgotPassword: (email) =>
-    apiRequest('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
   resetPassword: (body) =>
     apiRequest('/auth/reset-password', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => setAuthToken(null),

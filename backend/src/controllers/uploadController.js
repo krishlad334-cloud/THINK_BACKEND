@@ -55,7 +55,7 @@ const createUpload = async (req, res, next) => {
         mimeType: doc.mimeType,
         size: doc.sizeLabel,
         type: doc.type,
-        url: `/api/uploads/${doc._id}`,
+        url: `/uploads/${doc._id}`,
       },
     });
   } catch (err) {
@@ -71,6 +71,7 @@ const getUploadById = async (req, res, next) => {
     }
 
     const safeFileName = doc.name.replace(/["\r\n]/g, '_');
+    const asciiFileName = safeFileName.replace(/[^\x20-\x7E\\]/g, '_').replace(/\\/g, '_');
     const isActiveMarkup =
       doc.mimeType === 'text/html' || doc.mimeType === 'image/svg+xml';
 
@@ -78,7 +79,7 @@ const getUploadById = async (req, res, next) => {
     res.setHeader('Content-Type', isActiveMarkup ? 'application/octet-stream' : doc.mimeType);
     res.setHeader(
       'Content-Disposition',
-      `${isActiveMarkup ? 'attachment' : 'inline'}; filename="${safeFileName}"`
+      `${isActiveMarkup ? 'attachment' : 'inline'}; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`
     );
 
     return res.send(doc.data);

@@ -68,6 +68,9 @@ const applyToJob = async (req, res, next) => {
       return next(new AppError('You have already applied to this position.', 409));
     }
 
+    const parsedSubmittedAt = req.body.submittedAt ? new Date(req.body.submittedAt) : new Date();
+    const submittedAt = Number.isNaN(parsedSubmittedAt.getTime()) ? new Date() : parsedSubmittedAt;
+
     const application = await JobApplication.create({
       user: req.user._id,
       jobId,
@@ -83,7 +86,7 @@ const applyToJob = async (req, res, next) => {
       matchesWorkMode: String(req.body.matchesWorkMode || 'Yes').trim(),
       coverNote: String(req.body.coverNote || '').trim(),
       followCompany: req.body.followCompany !== false,
-      submittedAt: req.body.submittedAt ? new Date(req.body.submittedAt) : new Date(),
+      submittedAt,
     });
 
     const totalApplicants = await JobApplication.countDocuments({ jobId });

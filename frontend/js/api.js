@@ -53,10 +53,16 @@
   const resolveAssetUrl = (pathOrUrl = '') => {
     const trimmed = String(pathOrUrl || '').trim();
     if (!trimmed) return '';
-    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
+    if (/^(https?:\/\/|data:|blob:)/i.test(trimmed)) {
       return trimmed;
     }
-    return `${API_ORIGIN}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+    if (trimmed.startsWith('/api/uploads/') || trimmed.startsWith('/api/')) {
+      return `${API_ORIGIN}${trimmed}`;
+    }
+    if (trimmed.startsWith('/uploads/')) {
+      return `${API_BASE_URL}${trimmed}`;
+    }
+    return `${API_BASE_URL}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
   };
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

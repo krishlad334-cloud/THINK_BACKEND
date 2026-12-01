@@ -22,7 +22,9 @@ const app = express();
 const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/thinkhere-[a-zA-Z0-9-]+\.vercel\.app$/;
 
 const parseAllowedOrigins = () => {
-  const raw = process.env.CLIENT_URL || '';
+  const raw =
+    process.env.CLIENT_URL ||
+    'https://thinkhere.vercel.app,http://localhost:5173,http://127.0.0.1:5173';
   return raw
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
@@ -92,13 +94,11 @@ app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Lightweight health check (no DB touch) + detailed API health check (before rate limiter)
 app.get('/health', lightweightHealthHandler);
 app.get('/api/health', apiHealthHandler);
 
 app.use('/api', apiLimiter);
 
-// Fail fast with 503 if MongoDB is not connected instead of waiting 10s on Mongoose query buffering
 app.use('/api', (req, _res, next) => {
   if (mongoose.connection.readyState !== 1) {
     return next(

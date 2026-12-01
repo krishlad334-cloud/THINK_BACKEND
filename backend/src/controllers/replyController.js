@@ -1,5 +1,6 @@
 const Reply = require('../models/Reply');
 const Thought = require('../models/Thought');
+const Conversation = require('../models/Conversation');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sendThoughtAnsweredEmail } = require('../utils/sendEmail');
@@ -33,6 +34,7 @@ const createReply = async (req, res, next) => {
       thought.assignedConsultant = req.user._id;
     }
     await thought.save();
+    await Conversation.updateOne({ thought: thought._id }, { $set: { status: 'answered' } });
 
     let emailNotification = { sent: false, skipped: true };
     try {
@@ -72,7 +74,7 @@ const getRepliesByThought = async (req, res, next) => {
 
     const replies = await Reply.find({ thought: req.params.thoughtId })
       .sort({ createdAt: 1 })
-      .populate('responder', 'name role');
+      .populate('responder', 'name role avatar');
 
     return sendResponse(res, 200, 'Replies fetched successfully.', {
       replies,

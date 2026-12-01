@@ -167,10 +167,6 @@ const resolveProvider = () => {
   return 'none';
 };
 
-/**
- * Send an email via configured provider ('resend' | 'brevo' | 'smtp' | 'none').
- * Never throws so outbound email issues cannot break API responses.
- */
 const sendEmail = async ({ to, subject, text, html, context = 'email' }) => {
   const provider = resolveProvider();
   const from = (process.env.EMAIL_FROM || '').trim();
@@ -246,38 +242,7 @@ const sendThoughtAnsweredEmail = async ({
   });
 };
 
-const sendPasswordResetEmail = async ({ to, name, code, expiresMinutes = 15 }) => {
-  const safeName = name || 'there';
-  return sendEmail({
-    to,
-    subject: 'Your OverThink password reset code',
-    context: 'password reset',
-    text: [
-      `Hi ${safeName},`,
-      '',
-      `Your OverThink one-time password reset code is: ${code}`,
-      `This code expires in ${expiresMinutes} minutes.`,
-      '',
-      'If you did not request a password reset, you can safely ignore this email.',
-      '— OverThink Team',
-    ].join('\n'),
-    html: `
-      <div style="font-family: Inter, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background: #0A0816; color: #F5F3FF; border-radius: 16px;">
-        <h2 style="margin: 0 0 12px; color: #5EEAD4;">Password Reset Request</h2>
-        <p style="margin: 0 0 16px; color: #CBD5E1;">Hi ${escapeHtml(safeName)},</p>
-        <p style="margin: 0 0 16px; color: #E2E8F0;">Use this one-time verification code to reset your OverThink password:</p>
-        <div style="margin: 0 0 16px; padding: 16px; text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 6px; background: #15122B; border: 1px solid #4C4585; border-radius: 12px; color: #5EEAD4;">
-          ${escapeHtml(code)}
-        </div>
-        <p style="margin: 0 0 8px; color: #CBD5E1;">This code expires in ${expiresMinutes} minutes.</p>
-        <p style="margin: 0; font-size: 12px; color: #94A3B8;">If you did not request a password reset, you can safely ignore this message.</p>
-      </div>
-    `,
-  });
-};
-
 module.exports = {
   sendEmail,
   sendThoughtAnsweredEmail,
-  sendPasswordResetEmail,
 };

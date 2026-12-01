@@ -14,12 +14,13 @@ const normalizeCategory = (value) => {
     v.includes('startup') ||
     v.includes('product') ||
     v.includes('marketing') ||
+    v.includes('growth') ||
     v.includes('technology') ||
-    v.includes('it')
+    /\bit\b/.test(v)
   ) {
     return 'business';
   }
-  if (v.includes('career') || v.includes('job') || v.includes('growth') || v.includes('education') || v.includes('learning')) {
+  if (v.includes('career') || v.includes('job') || v.includes('education') || v.includes('learning')) {
     return 'career';
   }
   if (v.includes('personal') || v.includes('mindset') || v.includes('life')) return 'personal';
@@ -102,7 +103,7 @@ const updateProfileRules = [
   body('mobile')
     .optional({ nullable: true })
     .custom((val) => {
-      if (val === '' || val === null) return true;
+      if (val === null || val === undefined || String(val).trim() === '') return true;
       const digits = String(val).replace(/\D/g, '');
       if (digits.length < 10 || digits.length > 15) {
         throw new Error('Mobile number must be between 10 and 15 digits');
@@ -121,7 +122,9 @@ const updateProfileRules = [
       if (
         trimmed.startsWith('data:image/') ||
         trimmed.startsWith('https://') ||
-        trimmed.startsWith('http://')
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('/uploads/') ||
+        trimmed.startsWith('/api/uploads/')
       ) {
         return true;
       }
@@ -181,17 +184,6 @@ const updateProfileRules = [
   handleValidation,
 ];
 
-const forgotPasswordRules = [
-  body('email')
-    .trim()
-    .notEmpty()
-    .withMessage('Email address is required')
-    .isEmail()
-    .withMessage('Please provide a valid email address')
-    .toLowerCase(),
-  handleValidation,
-];
-
 const resetPasswordRules = [
   body('email')
     .trim()
@@ -200,17 +192,13 @@ const resetPasswordRules = [
     .isEmail()
     .withMessage('Please provide a valid email address')
     .toLowerCase(),
-  body('code')
-    .custom((value, { req }) => {
-      const raw = String(value ?? req.body.token ?? '').trim();
-      if (!raw) {
-        throw new Error('Password reset code is required');
-      }
-      if (raw.length < 4 || raw.length > 128) {
-        throw new Error('Invalid password reset code format');
-      }
-      return true;
-    }),
+  body('mobile')
+    .trim()
+    .notEmpty()
+    .withMessage('Registered mobile number is required')
+    .customSanitizer((val) => String(val).replace(/\D/g, ''))
+    .isLength({ min: 10, max: 15 })
+    .withMessage('Mobile number must be between 10 and 15 digits'),
   body('newPassword')
     .notEmpty()
     .withMessage('New password is required')
@@ -404,7 +392,6 @@ module.exports = {
   registerRules,
   loginRules,
   updateProfileRules,
-  forgotPasswordRules,
   resetPasswordRules,
   createThoughtRules,
   listThoughtsRules,

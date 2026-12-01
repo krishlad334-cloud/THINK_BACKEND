@@ -105,10 +105,9 @@ All responses share `{ "success": boolean, "message": string, "data": any }`.
 
 - **`POST /api/auth/register`** — Register a `user`, `client`, or `consultant` account (rate limited, bcrypt 12 rounds).
 - **`POST /api/auth/login`** — Authenticate with `email` / `mobile` / `identifier` + `password` (`200 OK`).
-- **`POST /api/auth/forgot-password`** — Sends a time-limited (15-minute) 6-digit reset code to the account's email when configured (`200 OK` generic response).
-- **`POST /api/auth/reset-password`** — Resets password using `{ email, code, newPassword }` (max 5 failed attempts).
+- **`POST /api/auth/reset-password`** — Verifies matching `email` and registered `mobile` and updates the password in MongoDB.
 - **`GET /api/auth/me`** — Protected (`Authorization: Bearer <token>`), returns current user.
-- **`PATCH /api/auth/me`** — Protected, updates profile fields (`role`, `isVerified`, `assessmentPassed`, and `assessmentScore` are restricted to `admin` users).
+- **`PATCH /api/auth/me`** — Protected, updates profile, preferences, assessment/verification status, bookmarks, and resume profile (`role` changes remain restricted to `admin` users).
 - **`GET /api/auth/consultants`** — Public consultant directory profiles.
 
 ### Thoughts, Conversations, Replies, Uploads & Newsletter
@@ -116,7 +115,7 @@ All responses share `{ "success": boolean, "message": string, "data": any }`.
 - **`/api/thoughts`** — Submit, list, inspect, accept, update status, bookmark, and mute thoughts.
 - **`/api/conversations`** — 1-on-1 consultation rooms, messages, read receipts, and message deletion.
 - **`/api/replies`** — Post consultant/AI replies and fetch thought replies.
-- **`/api/uploads`** — `POST /api/uploads` stores up to 5 MB in MongoDB and returns `url: "/api/uploads/<id>"`; `GET /api/uploads/:id` serves the file.
+- **`/api/uploads`** — `POST /api/uploads` stores up to 5 MB in MongoDB and returns `url: "/uploads/<id>"`; `GET /api/uploads/:id` serves the file.
 - **`/api/notifications`**, **`/api/jobs`**, **`/api/calls`**, **`/api/newsletter`** — Supporting platform endpoints.
 
 ---

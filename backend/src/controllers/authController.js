@@ -1,23 +1,9 @@
-const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Conversation = require('../models/Conversation');
 const Thought = require('../models/Thought');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
-const { sendPasswordResetEmail } = require('../utils/sendEmail');
-
-const RESET_CODE_TTL_MINUTES = 15;
-const MAX_RESET_CODE_ATTEMPTS = 5;
-const ADMIN_ONLY_PROFILE_FIELDS = ['role', 'isVerified', 'assessmentPassed', 'assessmentScore'];
-
-const hashResetCode = (code) =>
-  crypto.createHash('sha256').update(String(code).trim()).digest('hex');
-
-const constantTimeEqualHex = (hexA, hexB) => {
-  if (!hexA || !hexB || hexA.length !== hexB.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(hexA, 'hex'), Buffer.from(hexB, 'hex'));
-};
 
 const signToken = (userId) => {
   return jwt.sign({ id: userId }, process.env.JWT_SECRET, {
@@ -228,94 +214,20 @@ const login = async (req, res, next) => {
   }
 };
 
-const forgotPassword = async (req, res, next) => {
-  try {
-    const normalizedEmail = req.body.email.trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
-
-    if (user) {
-      const code = String(crypto.randomInt(100000, 1000000));
-      const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MINUTES * 60 * 1000);
-
-      await User.updateOne(
-        { _id: user._id },
-        {
-          $set: {
-            resetPasswordCodeHash: hashResetCode(code),
-            resetPasswordExpiresAt: expiresAt,
-            resetPasswordAttempts: 0,
-          },
-        }
-      );
-
-      await sendPasswordResetEmail({
-        to: user.email,
-        name: user.name,
-        code,
-        expiresMinutes: RESET_CODE_TTL_MINUTES,
-      });
-    }
-
-    return sendResponse(
-      res,
-      200,
-      'If an account with that email exists, a one-time password reset code has been sent.',
-      null
-    );
-  } catch (err) {
-    return next(err);
-  }
-};
-
 const resetPassword = async (req, res, next) => {
   try {
     const normalizedEmail = req.body.email.trim().toLowerCase();
-    const rawCode = String(req.body.code ?? req.body.token ?? '').trim();
+    const cleanMobile = String(req.body.mobile || '').replace(/\D/g, '');
     const { newPassword } = req.body;
 
-    const user = await User.findOne({ email: normalizedEmail }).select(
-      '+password +resetPasswordCodeHash +resetPasswordExpiresAt +resetPasswordAttempts'
-    );
-
-    if (
-      !user ||
-      !user.resetPasswordCodeHash ||
-      !user.resetPasswordExpiresAt ||
-      user.resetPasswordExpiresAt.getTime() <= Date.now()
-    ) {
-      return next(new AppError('Invalid or expired password reset code.', 400));
-    }
-
-    if ((user.resetPasswordAttempts || 0) >= MAX_RESET_CODE_ATTEMPTS) {
-      await User.updateOne(
-        { _id: user._id },
-        { $set: { resetPasswordCodeHash: null, resetPasswordExpiresAt: null } }
-      );
+    const user = await User.findOne({ email: normalizedEmail }).select('+password');
+    if (!user || !user.mobile || user.mobile !== cleanMobile) {
       return next(
-        new AppError('Too many failed reset attempts. Please request a new reset code.', 429)
+        new AppError('Email address and registered mobile number do not match our records.', 400)
       );
-    }
-
-    const incomingHash = hashResetCode(rawCode);
-    if (!constantTimeEqualHex(incomingHash, user.resetPasswordCodeHash)) {
-      const nextAttempts = (user.resetPasswordAttempts || 0) + 1;
-      const updatePayload =
-        nextAttempts >= MAX_RESET_CODE_ATTEMPTS
-          ? {
-              resetPasswordAttempts: nextAttempts,
-              resetPasswordCodeHash: null,
-              resetPasswordExpiresAt: null,
-            }
-          : { resetPasswordAttempts: nextAttempts };
-
-      await User.updateOne({ _id: user._id }, { $set: updatePayload });
-      return next(new AppError('Invalid or expired password reset code.', 400));
     }
 
     user.password = newPassword;
-    user.resetPasswordCodeHash = null;
-    user.resetPasswordExpiresAt = null;
-    user.resetPasswordAttempts = 0;
     await user.save();
 
     return sendResponse(
@@ -342,16 +254,9 @@ const getMe = async (req, res, next) => {
 const updateMe = async (req, res, next) => {
   try {
     const isAdmin = req.user.role === 'admin';
-    const attemptedRestricted = ADMIN_ONLY_PROFILE_FIELDS.filter(
-      (field) => req.body[field] !== undefined
-    );
-
-    if (!isAdmin && attemptedRestricted.length > 0) {
+    if (!isAdmin && req.body.role !== undefined) {
       return next(
-        new AppError(
-          `Only administrators may modify restricted profile fields: ${attemptedRestricted.join(', ')}.`,
-          403
-        )
+        new AppError('Only administrators may modify the account role field.', 403)
       );
     }
 
@@ -442,19 +347,17 @@ const updateMe = async (req, res, next) => {
       };
     }
 
-    if (isAdmin) {
-      if (req.body.role !== undefined) {
-        setUpdates.role = String(req.body.role).trim().toLowerCase();
-      }
-      if (req.body.assessmentPassed !== undefined) {
-        setUpdates.assessmentPassed = Boolean(req.body.assessmentPassed);
-      }
-      if (req.body.assessmentScore !== undefined) {
-        setUpdates.assessmentScore = String(req.body.assessmentScore || '').trim();
-      }
-      if (req.body.isVerified !== undefined) {
-        setUpdates.isVerified = Boolean(req.body.isVerified);
-      }
+    if (isAdmin && req.body.role !== undefined) {
+      setUpdates.role = String(req.body.role).trim().toLowerCase();
+    }
+    if (req.body.assessmentPassed !== undefined) {
+      setUpdates.assessmentPassed = Boolean(req.body.assessmentPassed);
+    }
+    if (req.body.assessmentScore !== undefined) {
+      setUpdates.assessmentScore = String(req.body.assessmentScore || '').trim();
+    }
+    if (req.body.isVerified !== undefined) {
+      setUpdates.isVerified = Boolean(req.body.isVerified);
     }
     if (req.body.resumeProfile !== undefined) {
       setUpdates.resumeProfile = req.body.resumeProfile || null;
@@ -542,7 +445,6 @@ const getConsultants = async (_req, res, next) => {
 module.exports = {
   register,
   login,
-  forgotPassword,
   resetPassword,
   getMe,
   updateMe,

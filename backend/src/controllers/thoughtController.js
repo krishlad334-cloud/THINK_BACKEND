@@ -91,7 +91,7 @@ const getThoughts = async (req, res, next) => {
         .populate({
           path: 'replies',
           options: { sort: { createdAt: 1 } },
-          populate: { path: 'responder', select: 'name role' },
+          populate: { path: 'responder', select: 'name role avatar' },
         }),
       Thought.countDocuments(filter),
     ]);
@@ -160,7 +160,7 @@ const getThoughtById = async (req, res, next) => {
       .populate({
         path: 'replies',
         options: { sort: { createdAt: 1 } },
-        populate: { path: 'responder', select: 'name role' },
+        populate: { path: 'responder', select: 'name role avatar' },
       });
 
     if (!thought) {
@@ -190,6 +190,13 @@ const acceptThought = async (req, res, next) => {
     const existingConv = await Conversation.findOne({ thought: thought._id });
     if (existingConv) {
       if (existingConv.consultant.equals(req.user._id) || req.user.role === 'admin') {
+        await thought.populate('user', 'name email role avatar');
+        await thought.populate('assignedConsultant', 'name role avatar');
+        await thought.populate({
+          path: 'replies',
+          options: { sort: { createdAt: 1 } },
+          populate: { path: 'responder', select: 'name role avatar' },
+        });
         return sendResponse(res, 200, 'You already accepted this OverThink.', {
           thought,
           conversation: existingConv,
@@ -282,6 +289,14 @@ const updateThoughtStatus = async (req, res, next) => {
     await thought.save();
 
     await Conversation.updateOne({ thought: thought._id }, { $set: { status } });
+
+    await thought.populate('user', 'name email role avatar');
+    await thought.populate('assignedConsultant', 'name role avatar');
+    await thought.populate({
+      path: 'replies',
+      options: { sort: { createdAt: 1 } },
+      populate: { path: 'responder', select: 'name role avatar' },
+    });
 
     return sendResponse(res, 200, `Thought status updated to ${status}.`, {
       thought,
