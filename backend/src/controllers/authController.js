@@ -146,7 +146,11 @@ const register = async (req, res, next) => {
     }
 
     const assignedRole = ['user', 'client', 'consultant'].includes(role) ? role : 'user';
-    const numericRate = Number(hourlyRate) || 150;
+    const parsedRate = Number(hourlyRate);
+    const numericRate =
+      hourlyRate !== undefined && hourlyRate !== null && String(hourlyRate).trim() !== '' && Number.isFinite(parsedRate) && parsedRate >= 0
+        ? parsedRate
+        : 150;
 
     const userPayload = {
       name: name.trim(),

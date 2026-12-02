@@ -2,6 +2,7 @@ const Conversation = require('../models/Conversation');
 const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
+const { sanitizeAttachments } = require('../utils/sanitize');
 
 const isConversationParticipant = (conversation, user) => {
   if (!conversation || !user) return false;
@@ -48,7 +49,7 @@ const sendMessage = async (req, res, next) => {
       senderAvatar: req.user.avatar || '',
       senderRole: req.user.role === 'user' ? 'client' : req.user.role,
       text: (req.body.text || '').trim(),
-      attachments: Array.isArray(req.body.attachments) ? req.body.attachments : [],
+      attachments: sanitizeAttachments(req.body.attachments),
       isRead: false,
     };
 
@@ -132,7 +133,7 @@ const deleteMessage = async (req, res, next) => {
       return next(new AppError('Cannot delete the original thought post.', 400));
     }
 
-    if (msg.sender && !msg.sender.equals(req.user._id) && req.user.role !== 'admin') {
+    if (req.user.role !== 'admin' && (!msg.sender || !msg.sender.equals(req.user._id))) {
       return next(new AppError('You can only delete your own messages.', 403));
     }
 

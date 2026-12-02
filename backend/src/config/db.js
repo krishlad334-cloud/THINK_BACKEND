@@ -103,6 +103,9 @@ const connectDB = async ({ exitOnFailure = true } = {}) => {
 
     const connectOptions = {
       serverSelectionTimeoutMS: 10000,
+      socketTimeoutMS: 45000,
+      heartbeatFrequencyMS: 10000,
+      maxPoolSize: 10,
     };
     if (hasMissingDbName(uri)) {
       connectOptions.dbName = DEFAULT_DB_NAME;

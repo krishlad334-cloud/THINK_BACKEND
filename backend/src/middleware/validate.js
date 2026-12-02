@@ -40,6 +40,28 @@ const handleValidation = (req, _res, next) => {
   return next(new AppError(errors[0].message, 400, { errors }));
 };
 
+const avatarFieldRule = () =>
+  body('avatar')
+    .optional({ nullable: true })
+    .isString()
+    .withMessage('Avatar must be a string URL or image data')
+    .isLength({ max: 1000000 })
+    .withMessage('Profile photo is too large (max ~750 KB)')
+    .custom((val) => {
+      if (!val) return true;
+      const trimmed = val.trim();
+      if (
+        trimmed.startsWith('data:image/') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('/uploads/') ||
+        trimmed.startsWith('/api/uploads/')
+      ) {
+        return true;
+      }
+      throw new Error('Avatar must be a valid image data URL or HTTP(S) URL');
+    });
+
 const registerRules = [
   body('name')
     .trim()
@@ -72,6 +94,7 @@ const registerRules = [
     .toLowerCase()
     .isIn(['user', 'client', 'consultant'])
     .withMessage('Public signup role must be user, client, or consultant'),
+  avatarFieldRule(),
   handleValidation,
 ];
 
@@ -114,26 +137,7 @@ const updateProfileRules = [
       }
       return true;
     }),
-  body('avatar')
-    .optional({ nullable: true })
-    .isString()
-    .withMessage('Avatar must be a string URL or image data')
-    .isLength({ max: 1000000 })
-    .withMessage('Profile photo is too large (max ~750 KB)')
-    .custom((val) => {
-      if (!val) return true;
-      const trimmed = val.trim();
-      if (
-        trimmed.startsWith('data:image/') ||
-        trimmed.startsWith('https://') ||
-        trimmed.startsWith('http://') ||
-        trimmed.startsWith('/uploads/') ||
-        trimmed.startsWith('/api/uploads/')
-      ) {
-        return true;
-      }
-      throw new Error('Avatar must be a valid image data URL or HTTP(S) URL');
-    }),
+  avatarFieldRule(),
   body('headline')
     .optional()
     .trim()
@@ -171,6 +175,12 @@ const updateProfileRules = [
   body('certifications').optional().isArray().withMessage('Certifications must be an array'),
   body('portfolio').optional().isArray().withMessage('Portfolio must be an array'),
   body('preferences').optional().isObject().withMessage('Preferences must be an object'),
+  body('resumeProfile')
+    .optional({ nullable: true })
+    .custom((val) => {
+      if (val === null || (typeof val === 'object' && !Array.isArray(val))) return true;
+      throw new Error('resumeProfile must be an object or null');
+    }),
   body('role')
     .optional()
     .trim()
@@ -394,6 +404,93 @@ const newsletterRules = [
   handleValidation,
 ];
 
+const createUploadRules = [
+  body('name')
+    .optional()
+    .isString()
+    .trim()
+    .isLength({ max: 255 })
+    .withMessage('File name cannot exceed 255 characters'),
+  body('mimeType')
+    .optional()
+    .isString()
+    .trim()
+    .isLength({ max: 120 })
+    .withMessage('mimeType cannot exceed 120 characters'),
+  body('dataBase64')
+    .notEmpty()
+    .withMessage('File content is required')
+    .isString()
+    .withMessage('dataBase64 must be a base64 string'),
+  handleValidation,
+];
+
+const jobIdParamRule = [
+  param('jobId')
+    .trim()
+    .notEmpty()
+    .withMessage('Job ID is required')
+    .isLength({ max: 120 })
+    .withMessage('Job ID cannot exceed 120 characters'),
+  handleValidation,
+];
+
+const applyJobRules = [
+  param('jobId')
+    .trim()
+    .notEmpty()
+    .withMessage('Job ID is required')
+    .isLength({ max: 120 })
+    .withMessage('Job ID cannot exceed 120 characters'),
+  body('email')
+    .optional({ values: 'falsy' })
+    .trim()
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .toLowerCase(),
+  body('coverNote')
+    .optional()
+    .isString()
+    .isLength({ max: 3000 })
+    .withMessage('Cover note cannot exceed 3000 characters'),
+  body('yearsExp')
+    .optional()
+    .isFloat({ min: 0, max: 80 })
+    .withMessage('yearsExp must be a non-negative number'),
+  handleValidation,
+];
+
+const startCallRules = [
+  body('callType')
+    .optional()
+    .trim()
+    .toLowerCase()
+    .isIn(['audio', 'video'])
+    .withMessage('callType must be audio or video'),
+  body('thoughtId')
+    .optional()
+    .isString()
+    .trim()
+    .isLength({ max: 120 })
+    .withMessage('thoughtId cannot exceed 120 characters'),
+  body('participantName')
+    .optional()
+    .isString()
+    .trim()
+    .isLength({ max: 120 })
+    .withMessage('participantName cannot exceed 120 characters'),
+  handleValidation,
+];
+
+const endCallRules = [
+  param('id').isMongoId().withMessage('Invalid id format'),
+  body('durationSeconds')
+    .optional()
+    .isFloat({ min: 0, max: 86400 })
+    .withMessage('durationSeconds must be a non-negative number'),
+  handleValidation,
+];
+
 module.exports = {
   registerRules,
   loginRules,
@@ -406,4 +503,9 @@ module.exports = {
   createReplyRules,
   sendMessageRules,
   newsletterRules,
+  createUploadRules,
+  jobIdParamRule,
+  applyJobRules,
+  startCallRules,
+  endCallRules,
 };

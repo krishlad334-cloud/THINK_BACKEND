@@ -76,7 +76,7 @@
               </div>
 
               <select class="status-select" data-id="${escapeHtml(thought._id)}" aria-label="Change thought status" style="padding: 6px 10px; border-radius: 8px; background:#0e0b1f; color:#f5f3ff; border:1px solid rgba(255,255,255,0.16);">
-                ${['pending', 'accepted', 'in_progress', 'answered', 'resolved', 'closed']
+                ${['pending', 'pending_human', 'accepted', 'in_progress', 'answered', 'resolved', 'ai_fallback', 'closed']
                   .map(
                     (s) =>
                       `<option value="${s}" ${thought.status === s ? 'selected' : ''}>${s}</option>`
@@ -149,7 +149,9 @@
       const res = await api.getMe();
       const user = res.data.user;
       if (!['consultant', 'admin'].includes(user.role)) {
-        throw new Error('This workspace requires a consultant or admin account.');
+        const roleErr = new Error('This workspace requires a consultant or admin account.');
+        roleErr.status = 403;
+        throw roleErr;
       }
 
       adminUserBadge.textContent = `${user.name} (${user.role})`;
@@ -160,12 +162,19 @@
 
       await loadThoughts();
     } catch (err) {
-      api.clearSession();
-      adminLoginSection.classList.remove('hidden');
-      adminDashboardSection.classList.add('hidden');
-      adminUserBadge.classList.add('hidden');
-      adminLogoutBtn.classList.add('hidden');
-      showAlert(adminLoginAlert, 'error', err.message);
+      if (err?.status === 401 || err?.status === 403) {
+        api.clearSession();
+        adminLoginSection.classList.remove('hidden');
+        adminDashboardSection.classList.add('hidden');
+        adminUserBadge.classList.add('hidden');
+        adminLogoutBtn.classList.add('hidden');
+        showAlert(adminLoginAlert, 'error', err.message);
+      } else {
+        const targetAlert = adminDashboardSection.classList.contains('hidden')
+          ? adminLoginAlert
+          : dashboardAlert;
+        showAlert(targetAlert, 'error', err.message || 'Unable to verify session right now.');
+      }
     }
   };
 

@@ -3,6 +3,13 @@ const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const ACTIVE_MARKUP_MIME_TYPES = new Set([
+  'text/html',
+  'image/svg+xml',
+  'application/xhtml+xml',
+  'text/xml',
+  'application/xml',
+]);
 
 const formatSizeLabel = (bytes) => {
   if (!bytes || bytes < 1024) return `${Math.max(1, bytes || 1)} B`;
@@ -14,7 +21,7 @@ const createUpload = async (req, res, next) => {
   try {
     const rawName = String(req.body.name || 'attachment').trim().slice(0, 255);
     const mimeType = String(req.body.mimeType || 'application/octet-stream').trim().slice(0, 120);
-    const rawData = String(req.body.dataBase64 || '');
+    const rawData = typeof req.body.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
 
     if (!rawData) {
       return next(new AppError('File content is required.', 400));
@@ -24,7 +31,12 @@ const createUpload = async (req, res, next) => {
       ? rawData.split(';base64,')[1]
       : rawData;
 
-    const buffer = Buffer.from(base64Body, 'base64');
+    const compactBase64 = base64Body.replace(/\s+/g, '');
+    if (!compactBase64 || !/^[A-Za-z0-9+/=]+$/.test(compactBase64)) {
+      return next(new AppError('Uploaded file must be valid base64 data.', 400));
+    }
+
+    const buffer = Buffer.from(compactBase64, 'base64');
     if (!buffer || buffer.length === 0) {
       return next(new AppError('Uploaded file could not be decoded.', 400));
     }
@@ -32,16 +44,17 @@ const createUpload = async (req, res, next) => {
       return next(new AppError('File exceeds the 5 MB upload limit.', 413));
     }
 
-    const type = mimeType.startsWith('image/')
+    const normalizedMime = mimeType.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+    const type = normalizedMime.startsWith('image/')
       ? 'image'
-      : mimeType.startsWith('video/')
+      : normalizedMime.startsWith('video/')
         ? 'video'
         : 'document';
 
     const doc = await Upload.create({
       owner: req.user._id,
       name: rawName || 'attachment',
-      mimeType,
+      mimeType: normalizedMime,
       sizeBytes: buffer.length,
       sizeLabel: formatSizeLabel(buffer.length),
       type,
@@ -72,11 +85,15 @@ const getUploadById = async (req, res, next) => {
 
     const safeFileName = doc.name.replace(/["\r\n]/g, '_');
     const asciiFileName = safeFileName.replace(/[^\x20-\x7E\\]/g, '_').replace(/\\/g, '_');
-    const isActiveMarkup =
-      doc.mimeType === 'text/html' || doc.mimeType === 'image/svg+xml';
+    const baseMime = String(doc.mimeType || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const isActiveMarkup = ACTIVE_MARKUP_MIME_TYPES.has(baseMime);
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Type', isActiveMarkup ? 'application/octet-stream' : doc.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Content-Type', isActiveMarkup ? 'application/octet-stream' : baseMime || 'application/octet-stream');
     res.setHeader(
       'Content-Disposition',
       `${isActiveMarkup ? 'attachment' : 'inline'}; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`

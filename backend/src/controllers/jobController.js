@@ -81,7 +81,7 @@ const applyToJob = async (req, res, next) => {
       phone: String(req.body.phone || '').trim(),
       city: String(req.body.city || '').trim(),
       resumeLabel: String(req.body.resumeLabel || 'OverThink Verified Profile').trim(),
-      yearsExp: Number(req.body.yearsExp) || 0,
+      yearsExp: Math.max(0, Number(req.body.yearsExp) || 0),
       meetsQualification: String(req.body.meetsQualification || 'Yes').trim(),
       matchesWorkMode: String(req.body.matchesWorkMode || 'Yes').trim(),
       coverNote: String(req.body.coverNote || '').trim(),

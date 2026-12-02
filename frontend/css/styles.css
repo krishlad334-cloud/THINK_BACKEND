@@ -455,7 +455,8 @@ a:hover {
   letter-spacing: 0.03em;
 }
 
-.badge-pending {
+.badge-pending,
+.badge-pending_human {
   background: rgba(251, 191, 36, 0.15);
   color: var(--warning);
 }
@@ -467,7 +468,8 @@ a:hover {
 }
 
 .badge-accepted,
-.badge-in_progress {
+.badge-in_progress,
+.badge-ai_fallback {
   background: rgba(94, 234, 212, 0.15);
   color: var(--accent-teal);
 }

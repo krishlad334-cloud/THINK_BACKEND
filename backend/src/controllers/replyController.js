@@ -1,6 +1,7 @@
 const Reply = require('../models/Reply');
 const Thought = require('../models/Thought');
 const Conversation = require('../models/Conversation');
+const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sendThoughtAnsweredEmail } = require('../utils/sendEmail');
@@ -35,6 +36,17 @@ const createReply = async (req, res, next) => {
     }
     await thought.save();
     await Conversation.updateOne({ thought: thought._id }, { $set: { status: 'answered' } });
+
+    if (thought.user) {
+      Notification.create({
+        recipient: thought.user,
+        recipientRole: 'client',
+        title: 'Your OverThink Was Answered',
+        message: `${responderName} posted a solution to "${(thought.title || thought.message).slice(0, 50)}"`,
+        type: 'thought_answered',
+        thought: thought._id,
+      }).catch((err) => console.warn('[Notification Error]', err.message));
+    }
 
     let emailNotification = { sent: false, skipped: true };
     try {

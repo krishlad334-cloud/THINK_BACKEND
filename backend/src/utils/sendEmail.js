@@ -34,6 +34,9 @@ const getSmtpTransporter = () => {
     host: EMAIL_HOST || 'smtp.gmail.com',
     port: Number(EMAIL_PORT) || 587,
     secure: EMAIL_SECURE === 'true',
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: EMAIL_USER,
       pass: EMAIL_PASS,

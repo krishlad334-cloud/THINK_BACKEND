@@ -164,12 +164,16 @@
       if (!thoughtEmail.value) thoughtEmail.value = user.email || '';
 
       await loadMyThoughts();
-    } catch (_err) {
-      api.clearSession();
-      userBadge.classList.add('hidden');
-      logoutBtn.classList.add('hidden');
-      authCard.classList.remove('hidden');
-      myThoughtsCard.classList.add('hidden');
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        api.clearSession();
+        userBadge.classList.add('hidden');
+        logoutBtn.classList.add('hidden');
+        authCard.classList.remove('hidden');
+        myThoughtsCard.classList.add('hidden');
+      } else {
+        showAlert(thoughtAlert, 'error', err.message || 'Unable to verify session right now.');
+      }
     }
   };
 

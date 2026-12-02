@@ -15,7 +15,9 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const jobRoutes = require('./routes/jobRoutes');
 const callRoutes = require('./routes/callRoutes');
+const { getUploadById } = require('./controllers/uploadController');
 const { apiLimiter } = require('./middleware/rateLimiters');
+const { mongoIdParamRule } = require('./middleware/validate');
 const { AppError, notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const { sendResponse } = require('./utils/response');
 
@@ -125,9 +127,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.get('/health', lightweightHealthHandler);
 app.get('/api/health', apiHealthHandler);
 
-app.use('/api', apiLimiter);
-
-app.use('/api', (req, _res, next) => {
+const requireDatabaseReady = (_req, _res, next) => {
   if (mongoose.connection.readyState !== 1) {
     return next(
       new AppError(
@@ -137,7 +137,10 @@ app.use('/api', (req, _res, next) => {
     );
   }
   return next();
-});
+};
+
+app.use('/api', apiLimiter);
+app.use('/api', requireDatabaseReady);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/thoughts', thoughtRoutes);
@@ -150,10 +153,13 @@ app.use('/api/jobs', jobRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api', notFoundHandler);
 
+// Allow direct asset URLs like /uploads/<id> in addition to /api/uploads/<id>
+app.get('/uploads/:id', apiLimiter, requireDatabaseReady, mongoIdParamRule('id'), getUploadById);
+
 const frontendDir = path.resolve(__dirname, '../../frontend');
 if (fs.existsSync(frontendDir)) {
   app.use(express.static(frontendDir));
-  app.get('/admin', (_req, res) => {
+  app.get(['/admin', '/admin/'], (_req, res) => {
     res.sendFile(path.join(frontendDir, 'admin.html'));
   });
 } else {
@@ -165,6 +171,8 @@ if (fs.existsSync(frontendDir)) {
     });
   });
 }
+
+app.get('/favicon.ico', (_req, res) => res.status(204).end());
 
 app.use(notFoundHandler);
 app.use(errorHandler);

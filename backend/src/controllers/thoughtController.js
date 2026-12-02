@@ -4,6 +4,7 @@ const Notification = require('../models/Notification');
 const User = require('../models/User');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
+const { sanitizeTags, sanitizeAttachments } = require('../utils/sanitize');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -33,8 +34,8 @@ const createThought = async (req, res, next) => {
       message,
       solverType: req.body.solverType || 'human',
       urgency: req.body.urgency || 'Standard',
-      tags: Array.isArray(req.body.tags) ? req.body.tags : [req.body.category || 'other'],
-      attachments: Array.isArray(req.body.attachments) ? req.body.attachments : [],
+      tags: sanitizeTags(req.body.tags, req.body.category),
+      attachments: sanitizeAttachments(req.body.attachments),
     });
 
     Notification.create({
@@ -285,8 +286,13 @@ const updateThoughtStatus = async (req, res, next) => {
 
     thought.status = status;
     if (solution !== undefined) thought.solution = solution;
-    if (aiResponse !== undefined) thought.aiResponse = aiResponse;
-    if (Array.isArray(aiDiagnosticPlan)) thought.aiDiagnosticPlan = aiDiagnosticPlan;
+    if (aiResponse !== undefined) thought.aiResponse = String(aiResponse || '').trim();
+    if (Array.isArray(aiDiagnosticPlan)) {
+      thought.aiDiagnosticPlan = aiDiagnosticPlan
+        .map((step) => String(step || '').trim().slice(0, 500))
+        .filter(Boolean)
+        .slice(0, 25);
+    }
 
     if (['accepted', 'in_progress', 'answered', 'resolved'].includes(status) && !thought.assignedConsultant) {
       thought.assignedConsultant = req.user._id;
