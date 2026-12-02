@@ -113,8 +113,10 @@
       .join('');
   };
 
-  const loadThoughts = async () => {
-    clearAlert(dashboardAlert);
+  const loadThoughts = async ({ preserveAlert = false } = {}) => {
+    if (!preserveAlert) {
+      clearAlert(dashboardAlert);
+    }
     try {
       const res = await api.getThoughts({
         page: currentPage,
@@ -249,7 +251,7 @@
     try {
       const res = await api.updateThoughtStatus(select.dataset.id, select.value);
       showAlert(dashboardAlert, 'success', res.message);
-      await loadThoughts();
+      await loadThoughts({ preserveAlert: true });
     } catch (err) {
       showAlert(dashboardAlert, 'error', err.message);
     }
@@ -274,7 +276,7 @@
         message: messageEl.value.trim(),
       });
       showAlert(dashboardAlert, 'success', res.message);
-      await loadThoughts();
+      await loadThoughts({ preserveAlert: true });
     } catch (err) {
       showAlert(dashboardAlert, 'error', err.message);
     } finally {
