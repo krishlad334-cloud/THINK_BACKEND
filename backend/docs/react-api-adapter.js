@@ -17,8 +17,35 @@ const normalizeApiBaseUrl = (rawUrl) => {
   return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
 };
 
+const PRODUCTION_API_URL = 'https://overthink-backend.onrender.com/api';
+
+const isPrivateOrLocalHostname = (hostname = '') => {
+  const host = String(hostname || '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+};
+
+const getDefaultApiBaseUrl = () => {
+  if (typeof window !== 'undefined' && window.location) {
+    const { protocol, hostname } = window.location;
+    if (protocol === 'file:') return 'http://localhost:5000/api';
+    if (isPrivateOrLocalHostname(hostname)) {
+      return `${protocol}//${hostname}:5000/api`;
+    }
+  }
+  return PRODUCTION_API_URL;
+};
+
 const API_BASE_URL =
-  normalizeApiBaseUrl(import.meta.env?.VITE_API_URL) || 'http://localhost:5000/api';
+  normalizeApiBaseUrl(import.meta.env?.VITE_API_URL) || getDefaultApiBaseUrl();
 const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 const TOKEN_STORAGE_KEY = 'overthink_jwt_token';
 
@@ -37,11 +64,21 @@ export const resolveAssetUrl = (pathOrUrl = '') => {
   return `${API_BASE_URL}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
 };
 
-export const getAuthToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
+export const getAuthToken = () => {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch (_err) {
+    return null;
+  }
+};
 
 export const setAuthToken = (token) => {
-  if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch (_err) {
+    // Ignore storage errors in restricted WebViews
+  }
 };
 
 export async function apiRequest(endpoint, options = {}) {

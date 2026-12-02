@@ -236,6 +236,7 @@ a:hover {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 
@@ -257,9 +258,27 @@ a:hover {
   gap: 14px;
 }
 
+.reply-form-grid {
+  grid-template-columns: 180px 1fr;
+}
+
+@media (max-width: 640px) {
+  .reply-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 560px) {
   .form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .hero {
+    padding: 36px 0 24px;
+  }
+
+  .card {
+    padding: 18px;
   }
 }
 
@@ -407,6 +426,7 @@ a:hover {
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 14px;
   padding: 16px;
+  overflow-wrap: anywhere;
 }
 
 .thought-meta {
@@ -469,6 +489,7 @@ a:hover {
   background: rgba(94, 234, 212, 0.07);
   border-left: 3px solid var(--accent-teal);
   font-size: 0.88rem;
+  overflow-wrap: anywhere;
 }
 
 .reply-header {
@@ -482,11 +503,13 @@ a:hover {
   display: flex;
   gap: 10px;
   align-items: center;
+  flex-wrap: wrap;
 }
 
 .inline-row input,
 .inline-row select {
-  flex: 1;
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .muted {
@@ -525,5 +548,8 @@ a:hover {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: #0e0b1f;
   color: var(--text-primary);
-  min-width: 240px;
+  min-width: 0;
+  width: 100%;
+  max-width: 300px;
+  flex: 1 1 220px;
 }

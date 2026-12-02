@@ -124,11 +124,11 @@ All responses share `{ "success": boolean, "message": string, "data": any }`.
 
 ### 1. MongoDB Atlas Setup
 1. Sign in to [MongoDB Atlas](https://cloud.mongodb.com/) and create an **M0 Free** cluster in a region near your Render service.
-2. **Database User**: Go to **Security -> Database Access -> Add New Database User**, select **Password** auth, create a username and strong password (avoid unencoded `@`, `:`, `/`, `?`, `#`, `%`), and grant **Read and write to any database** (or `readWrite` on `overthink`).
+2. **Database User**: Go to **Security -> Database Access -> Add New Database User**, select **Password** auth, create a username and strong password (URL-encode special characters like `@` -> `%40`), and grant **Read and write to any database** (or `readWrite` on `OverThink`).
 3. **Network Access (`0.0.0.0/0`)**: Go to **Security -> Network Access -> Add IP Address -> Allow Access from Anywhere** (`0.0.0.0/0`) and confirm (required because Render free-tier services have dynamic outbound IPs).
-4. **Connection String**: Go to **Database -> Connect -> Drivers (Node.js)**, copy the SRV URI, replace `<password>` with your DB user password, and add `/overthink` before `?`:
+4. **Connection String**: Go to **Database -> Connect -> Drivers (Node.js)**, copy the SRV URI, replace `<password>` with your DB user password, and add `/OverThink` before `?`:
    ```text
-   mongodb+srv://<username>:<password>@<cluster-host>/overthink?retryWrites=true&w=majority
+   mongodb+srv://<username>:<password>@<cluster-host>/OverThink?retryWrites=true&w=majority
    ```
 
 ### 2. Render Web Service Setup (Backend)

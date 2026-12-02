@@ -33,11 +33,11 @@ Live React/Vite frontend: `https://thinkhere.vercel.app/`
 
 ### 1. MongoDB Atlas
 1. Create an **M0 Free** cluster in [MongoDB Atlas](https://cloud.mongodb.com/) close to your Render region.
-2. **Database Access**: Add a database user with **Password** authentication and grant **Read and write to any database** (or `readWrite` on `overthink`).
+2. **Database Access**: Add a database user with **Password** authentication and grant **Read and write to any database** (or `readWrite` on `OverThink`).
 3. **Network Access**: Add IP address `0.0.0.0/0` (**Allow Access from Anywhere**) so Render's dynamic outbound IPs can connect.
-4. **Connection String**: Click **Connect -> Drivers -> Node.js**, copy the `mongodb+srv://...` string, insert your password, and set the database name `/overthink` before `?`:
+4. **Connection String**: Click **Connect -> Drivers -> Node.js**, copy the `mongodb+srv://...` string, insert your password (URL-encode special characters like `@` -> `%40`), and set the database name `/OverThink` before `?`:
    ```text
-   mongodb+srv://<username>:<password>@<cluster-host>/overthink?retryWrites=true&w=majority
+   mongodb+srv://<username>:<password>@<cluster-host>/OverThink?retryWrites=true&w=majority
    ```
 
 ### 2. Render Web Service (`backend/`)

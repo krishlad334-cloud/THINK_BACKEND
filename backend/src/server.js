@@ -1,4 +1,8 @@
+const os = require('os');
+const path = require('path');
 const dotenv = require('dotenv');
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
 const mongoose = require('mongoose');
@@ -23,6 +27,21 @@ if (!process.env.JWT_SECRET || !String(process.env.JWT_SECRET).trim()) {
 let server;
 let retryTimer = null;
 let isShuttingDown = false;
+
+const getLanAddresses = () => {
+  const interfaces = os.networkInterfaces();
+  const addresses = [];
+
+  Object.values(interfaces).forEach((entries) => {
+    (entries || []).forEach((info) => {
+      if (info && info.family === 'IPv4' && !info.internal) {
+        addresses.push(info.address);
+      }
+    });
+  });
+
+  return addresses;
+};
 
 const connectWithRetry = async (attempt = 1) => {
   if (isShuttingDown) return;
@@ -74,11 +93,20 @@ const shutdown = async (signal, exitCode = 0) => {
 
   console.log(`\nReceived ${signal}. Shutting down gracefully...`);
   if (server) {
+    const forceTimer = setTimeout(() => {
+      closeDatabase().finally(() => process.exit(exitCode));
+    }, 5000);
+    forceTimer.unref();
+
     server.close(async () => {
+      clearTimeout(forceTimer);
       console.log('HTTP server closed.');
       await closeDatabase();
       process.exit(exitCode);
     });
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
   } else {
     await closeDatabase();
     process.exit(exitCode);
@@ -90,7 +118,24 @@ const startServer = () => {
     console.log(
       `OverThink backend listening on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`
     );
+    console.log(`Local access: http://localhost:${PORT}`);
+    if (process.env.NODE_ENV !== 'production') {
+      getLanAddresses().forEach((ip) => {
+        console.log(`LAN / Mobile access: http://${ip}:${PORT}`);
+      });
+    }
     connectWithRetry();
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `FATAL: Port ${PORT} is already in use. Stop the existing server on port ${PORT} or set a different PORT in backend/.env.`
+      );
+    } else {
+      console.error('HTTP server error:', err.message);
+    }
+    process.exit(1);
   });
 };
 

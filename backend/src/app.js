@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -20,26 +22,47 @@ const { sendResponse } = require('./utils/response');
 const app = express();
 
 const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/thinkhere-[a-zA-Z0-9-]+\.vercel\.app$/;
+const LOCAL_OR_LAN_ORIGIN_REGEX =
+  /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2}|[a-zA-Z0-9-]+\.local)(?::\d+)?|(?:capacitor|ionic):\/\/localhost)$/i;
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://thinkhere.vercel.app',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5500',
+  'http://127.0.0.1:5500',
+];
 
 const parseAllowedOrigins = () => {
-  const raw =
-    process.env.CLIENT_URL ||
-    'https://thinkhere.vercel.app,http://localhost:5173,http://127.0.0.1:5173';
-  return raw
+  const configured = String(process.env.CLIENT_URL || '')
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+
+  return [...new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured])];
 };
 
 const isOriginAllowed = (origin) => {
-  const normalizedOrigin = origin.replace(/\/+$/, '');
-  const allowedOrigins = parseAllowedOrigins();
-
-  if (allowedOrigins.includes(normalizedOrigin)) {
+  if (origin === 'null' && process.env.NODE_ENV !== 'production') {
     return true;
   }
 
-  return VERCEL_PREVIEW_ORIGIN_REGEX.test(normalizedOrigin);
+  const normalizedOrigin = String(origin || '').replace(/\/+$/, '');
+  const allowedOrigins = parseAllowedOrigins();
+
+  if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
+    return true;
+  }
+
+  if (VERCEL_PREVIEW_ORIGIN_REGEX.test(normalizedOrigin)) {
+    return true;
+  }
+
+  if (process.env.ALLOW_LAN_ORIGINS !== 'false' && LOCAL_OR_LAN_ORIGIN_REGEX.test(normalizedOrigin)) {
+    return true;
+  }
+
+  return false;
 };
 
 const corsOptions = {
@@ -56,7 +79,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With'],
   optionsSuccessStatus: 204,
 };
 
@@ -87,7 +110,12 @@ const apiHealthHandler = (_req, res) => {
 
 app.set('trust proxy', 1);
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: false,
+  })
+);
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
@@ -120,6 +148,23 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/jobs', jobRoutes);
 app.use('/api/calls', callRoutes);
+app.use('/api', notFoundHandler);
+
+const frontendDir = path.resolve(__dirname, '../../frontend');
+if (fs.existsSync(frontendDir)) {
+  app.use(express.static(frontendDir));
+  app.get('/admin', (_req, res) => {
+    res.sendFile(path.join(frontendDir, 'admin.html'));
+  });
+} else {
+  app.get('/', (_req, res) => {
+    return sendResponse(res, 200, 'OverThink API is running.', {
+      status: 'ok',
+      health: '/health',
+      apiHealth: '/api/health',
+    });
+  });
+}
 
 app.use(notFoundHandler);
 app.use(errorHandler);

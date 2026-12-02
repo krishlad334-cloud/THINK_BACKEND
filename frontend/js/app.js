@@ -108,12 +108,18 @@
     }
   });
 
+  let healthCheckRetries = 0;
   const checkHealth = async () => {
     try {
       const res = await api.healthCheck();
-      const dbOk = res.data?.database === 'connected';
+      const dbState = res.data?.database;
+      const dbOk = dbState === 'connected';
       healthDot.className = `dot ${dbOk ? 'online' : 'offline'}`;
       healthText.textContent = dbOk ? 'API & MongoDB Connected' : 'API Up (DB Connecting)';
+      if (!dbOk && dbState === 'connecting' && healthCheckRetries < 4) {
+        healthCheckRetries += 1;
+        setTimeout(checkHealth, 3000);
+      }
     } catch (_err) {
       healthDot.className = 'dot offline';
       healthText.textContent = 'Backend Offline';

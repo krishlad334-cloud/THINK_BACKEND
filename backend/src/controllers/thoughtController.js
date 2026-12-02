@@ -206,60 +206,66 @@ const acceptThought = async (req, res, next) => {
       return next(new AppError('This OverThink has already been accepted by another consultant.', 409));
     }
 
-    if (
-      !['pending', 'pending_human'].includes(thought.status) &&
-      thought.assignedConsultant &&
-      !thought.assignedConsultant.equals(req.user._id)
-    ) {
-      return next(new AppError('This OverThink has already been claimed.', 409));
+    const claimedThought = await Thought.findOneAndUpdate(
+      {
+        _id: thought._id,
+        $or: [{ assignedConsultant: null }, { assignedConsultant: req.user._id }],
+      },
+      {
+        $set: {
+          status: 'accepted',
+          assignedConsultant: req.user._id,
+        },
+      },
+      { new: true }
+    ).populate('user', 'name avatar');
+
+    if (!claimedThought) {
+      return next(new AppError('This OverThink has already been claimed by another consultant.', 409));
     }
 
-    thought.status = 'accepted';
-    thought.assignedConsultant = req.user._id;
-    await thought.save();
-
     const conversation = await Conversation.create({
-      thought: thought._id,
-      client: thought.user ? thought.user._id : null,
-      clientName: thought.name,
-      clientAvatar: thought.user?.avatar || '',
+      thought: claimedThought._id,
+      client: claimedThought.user ? claimedThought.user._id : null,
+      clientName: claimedThought.name,
+      clientAvatar: claimedThought.user?.avatar || '',
       consultant: req.user._id,
       consultantName: req.user.name,
       consultantAvatar: req.user.avatar || '',
       status: 'accepted',
       messages: [
         {
-          sender: thought.user ? thought.user._id : null,
-          senderName: thought.name,
-          senderAvatar: thought.user?.avatar || '',
+          sender: claimedThought.user ? claimedThought.user._id : null,
+          senderName: claimedThought.name,
+          senderAvatar: claimedThought.user?.avatar || '',
           senderRole: 'client',
           isProblemPost: true,
-          problemTitle: thought.title || thought.message.slice(0, 80),
-          problemDescription: thought.description || thought.message,
-          text: thought.message,
-          attachments: thought.attachments || [],
+          problemTitle: claimedThought.title || claimedThought.message.slice(0, 80),
+          problemDescription: claimedThought.description || claimedThought.message,
+          text: claimedThought.message,
+          attachments: claimedThought.attachments || [],
           isRead: true,
         },
       ],
     });
 
-    if (thought.user) {
+    if (claimedThought.user) {
       Notification.create({
-        recipient: thought.user._id,
+        recipient: claimedThought.user._id,
         recipientRole: 'client',
         title: 'OverThink Accepted!',
         message: `${req.user.name} accepted your OverThink and opened a consultation room.`,
         type: 'thought_accepted',
-        thought: thought._id,
+        thought: claimedThought._id,
         conversation: conversation._id,
       }).catch((err) => console.warn('[Notification Error]', err.message));
     }
 
-    await thought.populate('user', 'name email role avatar');
-    await thought.populate('assignedConsultant', 'name role avatar');
+    await claimedThought.populate('user', 'name email role avatar');
+    await claimedThought.populate('assignedConsultant', 'name role avatar');
 
     return sendResponse(res, 201, 'OverThink accepted and consultation room created.', {
-      thought,
+      thought: claimedThought,
       conversation,
       alreadyAccepted: false,
     });

@@ -9,9 +9,9 @@ See [README.md](./README.md) and [backend/README.md](./backend/README.md) for fu
 1. Create an **M0 Free** cluster at [MongoDB Atlas](https://cloud.mongodb.com/) in a region close to your Render region.
 2. **Database User**: Go to **Security -> Database Access -> Add New Database User**, choose **Password** auth, create a username/password (URL-encode special characters if any), and grant `readWrite` privileges.
 3. **Network Access**: Go to **Security -> Network Access -> Add IP Address**, click **Allow Access from Anywhere** (`0.0.0.0/0`), and confirm.
-4. **Connection String**: Click **Database -> Connect -> Drivers (Node.js)**, copy the SRV URI, insert your password, and set `/overthink`:
+4. **Connection String**: Click **Database -> Connect -> Drivers (Node.js)**, copy the SRV URI, insert your password (URL-encode special characters such as `@` -> `%40`), and set `/OverThink`:
    ```text
-   mongodb+srv://<username>:<password>@<cluster-host>/overthink?retryWrites=true&w=majority
+   mongodb+srv://<username>:<password>@<cluster-host>/OverThink?retryWrites=true&w=majority
    ```
 
 ---

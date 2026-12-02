@@ -2,25 +2,69 @@ const mongoose = require('mongoose');
 
 let listenersRegistered = false;
 
+const DEFAULT_DB_NAME = 'OverThink';
 const LOCAL_MONGO_URI_REGEX = /^mongodb:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
+const MONGO_URI_PARTS_REGEX = /^(mongodb(?:\+srv)?:\/\/)([^/?#]+)(.*)$/i;
+const PERCENT_ENCODED_TOKEN_REGEX = /(%[0-9A-Fa-f]{2})/g;
 
 /**
- * Resolve the MongoDB connection URI from environment variables.
+ * Percent-encode credential parts (username/password) without double-encoding existing %XX sequences.
+ */
+const encodeCredentialComponent = (value) =>
+  String(value || '')
+    .split(PERCENT_ENCODED_TOKEN_REGEX)
+    .map((segment) => (/^%[0-9A-Fa-f]{2}$/.test(segment) ? segment : encodeURIComponent(segment)))
+    .join('');
+
+/**
+ * Normalize a MongoDB URI from environment variables.
+ * Automatically percent-encodes unescaped '@' or reserved characters in credentials.
+ */
+const normalizeMongoUri = (rawUri) => {
+  const trimmed = String(rawUri || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+
+  if (!trimmed) return '';
+
+  const match = trimmed.match(MONGO_URI_PARTS_REGEX);
+  if (!match) return trimmed;
+
+  const [, scheme, authority, suffix] = match;
+  const lastAtIndex = authority.lastIndexOf('@');
+  if (lastAtIndex === -1) return trimmed;
+
+  const userInfo = authority.slice(0, lastAtIndex);
+  const hosts = authority.slice(lastAtIndex + 1);
+  const colonIndex = userInfo.indexOf(':');
+
+  if (colonIndex === -1) {
+    return `${scheme}${encodeCredentialComponent(userInfo)}@${hosts}${suffix}`;
+  }
+
+  const username = userInfo.slice(0, colonIndex);
+  const password = userInfo.slice(colonIndex + 1);
+  return `${scheme}${encodeCredentialComponent(username)}:${encodeCredentialComponent(password)}@${hosts}${suffix}`;
+};
+
+/**
+ * Resolve and normalize the MongoDB connection URI from environment variables.
  * Supports MONGO_URI (primary) and MONGODB_URI (MongoDB Atlas onboarding default).
  */
-const getMongoUri = () => String(process.env.MONGO_URI || process.env.MONGODB_URI || '').trim();
+const getMongoUri = () => normalizeMongoUri(process.env.MONGO_URI || process.env.MONGODB_URI || '');
 
 /**
  * Check whether the configured MongoDB URI points to a local loopback host.
  */
-const isLocalMongoUri = (uri) => LOCAL_MONGO_URI_REGEX.test(String(uri || '').trim());
+const isLocalMongoUri = (uri) => LOCAL_MONGO_URI_REGEX.test(normalizeMongoUri(uri));
 
 /**
  * Determine whether the URI omits an explicit database name path.
  */
 const hasMissingDbName = (uri) => {
   try {
-    const parsed = new URL(uri);
+    const parsed = new URL(normalizeMongoUri(uri));
     return !parsed.pathname || parsed.pathname === '/';
   } catch (_err) {
     return false;
@@ -61,7 +105,7 @@ const connectDB = async ({ exitOnFailure = true } = {}) => {
       serverSelectionTimeoutMS: 10000,
     };
     if (hasMissingDbName(uri)) {
-      connectOptions.dbName = 'overthink';
+      connectOptions.dbName = DEFAULT_DB_NAME;
     }
 
     const conn = await mongoose.connect(uri, connectOptions);
@@ -100,5 +144,6 @@ const connectDB = async ({ exitOnFailure = true } = {}) => {
 
 connectDB.getMongoUri = getMongoUri;
 connectDB.isLocalMongoUri = isLocalMongoUri;
+connectDB.normalizeMongoUri = normalizeMongoUri;
 
 module.exports = connectDB;

@@ -91,7 +91,7 @@
             ${replies}
 
             <form class="reply-form" data-id="${escapeHtml(thought._id)}" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08);">
-              <div class="form-grid" style="grid-template-columns: 180px 1fr; align-items: end; margin-bottom: 10px;">
+              <div class="form-grid reply-form-grid" style="align-items: end; margin-bottom: 10px;">
                 <div class="field" style="margin-bottom: 0;">
                   <label>Responder Type</label>
                   <select name="responderType">

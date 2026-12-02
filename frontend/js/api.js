@@ -7,15 +7,37 @@
   // PRODUCTION BACKEND URL — live Render Web Service URL
   // ============================================================================
   const PRODUCTION_API_URL = 'https://overthink-backend.onrender.com/api';
+  const FRONTEND_DEV_PORTS = new Set(['3000', '4173', '5173', '5174', '5500', '5501', '8000', '8080', '8888']);
 
-  const isLocalHost =
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.protocol === 'file:';
+  const isPrivateOrLocalHostname = (hostname = '') => {
+    const host = String(hostname || '').toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)
+    );
+  };
 
-  const API_BASE_URL = isLocalHost
-    ? 'http://localhost:5000/api'
-    : PRODUCTION_API_URL;
+  const resolveApiBaseUrl = () => {
+    const { protocol, hostname, port, origin } = window.location;
+    if (protocol === 'file:') {
+      return 'http://localhost:5000/api';
+    }
+    if (isPrivateOrLocalHostname(hostname)) {
+      if (FRONTEND_DEV_PORTS.has(port)) {
+        return `${protocol}//${hostname}:5000/api`;
+      }
+      return `${origin}/api`;
+    }
+    return PRODUCTION_API_URL;
+  };
+
+  const API_BASE_URL = resolveApiBaseUrl();
 
   const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
   const TOKEN_KEY = 'overthink_jwt_token';
@@ -29,11 +51,35 @@
   let hasBackendResponded = false;
   let hasAttemptedFirstRetry = false;
 
-  const getToken = () => localStorage.getItem(TOKEN_KEY);
+  const safeStorageGet = (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch (_err) {
+      return null;
+    }
+  };
+
+  const safeStorageSet = (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch (_err) {
+      // Ignore storage failures in restricted mobile/private WebViews
+    }
+  };
+
+  const safeStorageRemove = (key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch (_err) {
+      // Ignore storage failures in restricted mobile/private WebViews
+    }
+  };
+
+  const getToken = () => safeStorageGet(TOKEN_KEY);
 
   const getStoredUser = () => {
     try {
-      const raw = localStorage.getItem(USER_KEY);
+      const raw = safeStorageGet(USER_KEY);
       return raw ? JSON.parse(raw) : null;
     } catch (_err) {
       return null;
@@ -41,13 +87,13 @@
   };
 
   const setSession = (token, user) => {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+    if (token) safeStorageSet(TOKEN_KEY, token);
+    if (user) safeStorageSet(USER_KEY, JSON.stringify(user));
   };
 
   const clearSession = () => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    safeStorageRemove(TOKEN_KEY);
+    safeStorageRemove(USER_KEY);
   };
 
   const resolveAssetUrl = (pathOrUrl = '') => {
