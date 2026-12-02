@@ -22,11 +22,30 @@ const parseEmailAddress = (raw = '') => {
   return { name: '', email: trimmed };
 };
 
+const isConfiguredValue = (val) => {
+  const trimmed = String(val || '').trim();
+  return Boolean(
+    trimmed &&
+      !trimmed.startsWith('replace_with_') &&
+      !trimmed.startsWith('your_smtp_') &&
+      !trimmed.endsWith('@example.com')
+  );
+};
+
+const pickConfiguredEnv = (...keys) => {
+  for (const key of keys) {
+    if (isConfiguredValue(process.env[key])) {
+      return process.env[key].trim();
+    }
+  }
+  return '';
+};
+
 const getSmtpTransporter = () => {
   if (cachedTransporter) return cachedTransporter;
 
   const { EMAIL_HOST, EMAIL_PORT, EMAIL_SECURE, EMAIL_USER, EMAIL_PASS } = process.env;
-  if (!EMAIL_USER || !EMAIL_PASS) {
+  if (!isConfiguredValue(EMAIL_USER) || !isConfiguredValue(EMAIL_PASS)) {
     return null;
   }
 
@@ -47,7 +66,7 @@ const getSmtpTransporter = () => {
 };
 
 const sendViaResend = async ({ from, to, subject, text, html }) => {
-  const apiKey = process.env.RESEND_API_KEY || process.env.EMAIL_API_KEY;
+  const apiKey = pickConfiguredEnv('RESEND_API_KEY', 'EMAIL_API_KEY');
   if (!apiKey || !from) {
     return {
       sent: false,
@@ -87,7 +106,7 @@ const sendViaResend = async ({ from, to, subject, text, html }) => {
 };
 
 const sendViaBrevo = async ({ from, to, subject, text, html }) => {
-  const apiKey = process.env.BREVO_API_KEY || process.env.EMAIL_API_KEY;
+  const apiKey = pickConfiguredEnv('BREVO_API_KEY', 'EMAIL_API_KEY');
   const parsedFrom = parseEmailAddress(from);
   if (!apiKey || !parsedFrom.email) {
     return {
@@ -164,9 +183,9 @@ const resolveProvider = () => {
   const configured = String(process.env.EMAIL_PROVIDER || '').trim().toLowerCase();
   if (configured) return configured;
 
-  if (process.env.RESEND_API_KEY) return 'resend';
-  if (process.env.BREVO_API_KEY) return 'brevo';
-  if (process.env.EMAIL_USER && process.env.EMAIL_PASS) return 'smtp';
+  if (isConfiguredValue(process.env.RESEND_API_KEY)) return 'resend';
+  if (isConfiguredValue(process.env.BREVO_API_KEY)) return 'brevo';
+  if (isConfiguredValue(process.env.EMAIL_USER) && isConfiguredValue(process.env.EMAIL_PASS)) return 'smtp';
   return 'none';
 };
 

@@ -14,14 +14,30 @@ const HOST = '0.0.0.0';
 const DB_MAX_RETRIES = 5;
 const DB_RETRY_DELAY_MS = 5000;
 
-if (!connectDB.getMongoUri()) {
+const mongoUri = connectDB.getMongoUri();
+if (!mongoUri) {
   console.error('FATAL: MONGO_URI (or MONGODB_URI) is not set in environment variables. Set MONGO_URI before starting the server.');
   process.exit(1);
 }
 
-if (!process.env.JWT_SECRET || !String(process.env.JWT_SECRET).trim()) {
+if (/<username>|<password>|<cluster-host>/i.test(mongoUri)) {
+  console.error('FATAL: MONGO_URI still contains placeholder text (<username>, <password>, or <cluster-host>). Replace placeholders and URL-encode special characters like @ -> %40.');
+  process.exit(1);
+}
+
+const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+if (!jwtSecret) {
   console.error('FATAL: JWT_SECRET is not set in environment variables. Set JWT_SECRET before starting the server.');
   process.exit(1);
+}
+
+if (jwtSecret.startsWith('replace_with_')) {
+  console.error('FATAL: JWT_SECRET still uses an example placeholder. Set a strong random JWT_SECRET before starting the server.');
+  process.exit(1);
+}
+
+if (process.env.NODE_ENV === 'production' && jwtSecret.length < 32) {
+  console.warn('WARNING: JWT_SECRET is shorter than 32 characters in production. Rotate it to a 64+ character random secret.');
 }
 
 let server;
