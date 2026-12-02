@@ -213,5 +213,7 @@ userSchema.set('toJSON', {
   },
 });
 
+userSchema.index({ role: 1, isVerified: -1, createdAt: -1 });
+
 module.exports = mongoose.model('User', userSchema);
 module.exports.USER_ROLES = USER_ROLES;

@@ -47,5 +47,7 @@ const replySchema = new mongoose.Schema(
   }
 );
 
+replySchema.index({ thought: 1, createdAt: 1 });
+
 module.exports = mongoose.model('Reply', replySchema);
 module.exports.RESPONDER_TYPES = RESPONDER_TYPES;

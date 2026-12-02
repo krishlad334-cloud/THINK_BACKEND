@@ -63,4 +63,6 @@ const callLogSchema = new mongoose.Schema(
   }
 );
 
+callLogSchema.index({ caller: 1, startedAt: -1 });
+
 module.exports = mongoose.model('CallLog', callLogSchema);

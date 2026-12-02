@@ -45,6 +45,7 @@
 
   const WAKEUP_NOTICE_DELAY_MS = 3500;
   const WAKEUP_RETRY_DELAY_MS = 7000;
+  const RECONNECT_RETRY_DELAY_MS = 2500;
   const REQUEST_TIMEOUT_MS = 45000;
   const WAKEUP_STATUS_CODES = new Set([502, 503, 504]);
 
@@ -201,10 +202,16 @@
     try {
       try {
         response = await fetchWithTimeout(requestUrl, fetchOptions);
-        if (WAKEUP_STATUS_CODES.has(response.status) && !hasBackendResponded && !hasAttemptedFirstRetry) {
-          throw Object.assign(new Error(`Server waking up (HTTP ${response.status})`), {
-            isWakeRetryable: true,
-          });
+        if (WAKEUP_STATUS_CODES.has(response.status)) {
+          if (!hasBackendResponded && !hasAttemptedFirstRetry) {
+            throw Object.assign(new Error(`Server waking up (HTTP ${response.status})`), {
+              isWakeRetryable: true,
+            });
+          }
+          if (response.status === 503) {
+            await wait(RECONNECT_RETRY_DELAY_MS);
+            response = await fetchWithTimeout(requestUrl, fetchOptions);
+          }
         }
       } catch (err) {
         const isNetworkOrTimeout =
@@ -291,6 +298,20 @@
 
     getMe: () => apiRequest('/auth/me'),
 
+    updateMe: (body) =>
+      apiRequest('/auth/me', {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+
+    resetPassword: (body) =>
+      apiRequest('/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    getConsultants: () => apiRequest('/auth/consultants'),
+
     logout: () => {
       clearSession();
     },
@@ -316,15 +337,95 @@
       return apiRequest(`/thoughts${query ? `?${query}` : ''}`);
     },
 
+    acceptThought: (id) =>
+      apiRequest(`/thoughts/${encodeURIComponent(id)}/accept`, {
+        method: 'POST',
+      }),
+
     updateThoughtStatus: (id, status) =>
       apiRequest(`/thoughts/${encodeURIComponent(id)}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify(typeof status === 'string' ? { status } : status),
+      }),
+
+    toggleSaveThought: (id) =>
+      apiRequest(`/thoughts/${encodeURIComponent(id)}/save`, {
+        method: 'POST',
+      }),
+
+    toggleMuteThought: (id) =>
+      apiRequest(`/thoughts/${encodeURIComponent(id)}/mute`, {
+        method: 'PATCH',
       }),
 
     submitReply: (body) =>
       apiRequest('/replies', {
         method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    getRepliesByThought: (thoughtId) => apiRequest(`/replies/${encodeURIComponent(thoughtId)}`),
+
+    uploadFile: (body) =>
+      apiRequest('/uploads', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    getConversations: () => apiRequest('/conversations'),
+
+    sendMessage: (convId, body) =>
+      apiRequest(`/conversations/${encodeURIComponent(convId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    markConversationRead: (convId) =>
+      apiRequest(`/conversations/${encodeURIComponent(convId)}/read`, {
+        method: 'PATCH',
+      }),
+
+    deleteMessage: (convId, msgId) =>
+      apiRequest(`/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`, {
+        method: 'DELETE',
+      }),
+
+    getNotifications: () => apiRequest('/notifications'),
+
+    markNotificationRead: (id) =>
+      apiRequest(`/notifications/${encodeURIComponent(id)}/read`, {
+        method: 'PATCH',
+      }),
+
+    markAllNotificationsRead: () =>
+      apiRequest('/notifications/read-all', {
+        method: 'PATCH',
+      }),
+
+    getJobsState: () => apiRequest('/jobs/state'),
+
+    toggleSaveJob: (jobId) =>
+      apiRequest(`/jobs/${encodeURIComponent(jobId)}/save`, {
+        method: 'POST',
+      }),
+
+    applyToJob: (jobId, body) =>
+      apiRequest(`/jobs/${encodeURIComponent(jobId)}/apply`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    getCalls: () => apiRequest('/calls'),
+
+    startCall: (body) =>
+      apiRequest('/calls', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    endCall: (callId, body = {}) =>
+      apiRequest(`/calls/${encodeURIComponent(callId)}/end`, {
+        method: 'PATCH',
         body: JSON.stringify(body),
       }),
 

@@ -18,6 +18,13 @@ const normalizeApiBaseUrl = (rawUrl) => {
 };
 
 const PRODUCTION_API_URL = 'https://overthink-backend.onrender.com/api';
+const REQUEST_TIMEOUT_MS = 45000;
+const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
+const WAKE_RETRY_DELAY_MS = 6000;
+const RECONNECT_RETRY_DELAY_MS = 2500;
+
+let hasBackendResponded = false;
+let hasAttemptedFirstRetry = false;
 
 const isPrivateOrLocalHostname = (hostname = '') => {
   const host = String(hostname || '').toLowerCase();
@@ -48,6 +55,19 @@ const API_BASE_URL =
   normalizeApiBaseUrl(import.meta.env?.VITE_API_URL) || getDefaultApiBaseUrl();
 const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 const TOKEN_STORAGE_KEY = 'overthink_jwt_token';
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const fetchWithTimeout = async (url, fetchOptions) => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    return await fetch(url, { ...fetchOptions, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
 
 export const resolveAssetUrl = (pathOrUrl = '') => {
   const trimmed = String(pathOrUrl || '').trim();
@@ -92,10 +112,49 @@ export async function apiRequest(endpoint, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  const requestUrl = `${API_BASE_URL}${endpoint}`;
+  const fetchOptions = { ...options, headers };
+
+  let response;
+  try {
+    try {
+      response = await fetchWithTimeout(requestUrl, fetchOptions);
+      if (RETRYABLE_STATUS_CODES.has(response.status)) {
+        if (!hasBackendResponded && !hasAttemptedFirstRetry) {
+          throw Object.assign(new Error(`Server waking up (HTTP ${response.status})`), {
+            isWakeRetryable: true,
+          });
+        }
+        if (response.status === 503) {
+          await wait(RECONNECT_RETRY_DELAY_MS);
+          response = await fetchWithTimeout(requestUrl, fetchOptions);
+        }
+      }
+    } catch (err) {
+      const isNetworkOrTimeout =
+        err?.isWakeRetryable || err?.name === 'AbortError' || err instanceof TypeError;
+
+      if (!hasBackendResponded && !hasAttemptedFirstRetry && isNetworkOrTimeout) {
+        hasAttemptedFirstRetry = true;
+        await wait(WAKE_RETRY_DELAY_MS);
+        response = await fetchWithTimeout(requestUrl, fetchOptions);
+      } else {
+        throw err;
+      }
+    }
+  } catch (networkErr) {
+    const friendlyMessage =
+      networkErr?.name === 'AbortError'
+        ? 'The server is taking too long to respond. Please try again shortly.'
+        : 'Unable to reach the backend server right now. Please retry shortly.';
+    const error = new Error(friendlyMessage);
+    error.isNetworkError = true;
+    throw error;
+  }
+
+  if (!RETRYABLE_STATUS_CODES.has(response.status)) {
+    hasBackendResponded = true;
+  }
 
   const payload = await response.json().catch(() => ({
     success: false,
@@ -104,7 +163,10 @@ export async function apiRequest(endpoint, options = {}) {
   }));
 
   if (!response.ok || payload.success === false) {
-    throw new Error(payload.message || 'API error');
+    const error = new Error(payload.message || 'API error');
+    error.status = response.status;
+    error.data = payload.data || null;
+    throw error;
   }
 
   return payload;
@@ -133,22 +195,57 @@ export const overthinkApi = {
     const q = new URLSearchParams(params).toString();
     return apiRequest(`/thoughts/my${q ? `?${q}` : ''}`);
   },
+  getThoughtById: (id) => apiRequest(`/thoughts/${encodeURIComponent(id)}`),
   getThoughts: (params = {}) => {
     const q = new URLSearchParams(params).toString();
     return apiRequest(`/thoughts${q ? `?${q}` : ''}`);
   },
-  acceptThought: (id) => apiRequest(`/thoughts/${id}/accept`, { method: 'POST' }),
+  acceptThought: (id) =>
+    apiRequest(`/thoughts/${encodeURIComponent(id)}/accept`, { method: 'POST' }),
   updateThoughtStatus: (id, body) =>
-    apiRequest(`/thoughts/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) }),
+    apiRequest(`/thoughts/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(typeof body === 'string' ? { status: body } : body),
+    }),
+  toggleSaveThought: (id) =>
+    apiRequest(`/thoughts/${encodeURIComponent(id)}/save`, { method: 'POST' }),
+  toggleMuteThought: (id) =>
+    apiRequest(`/thoughts/${encodeURIComponent(id)}/mute`, { method: 'PATCH' }),
   submitReply: (body) => apiRequest('/replies', { method: 'POST', body: JSON.stringify(body) }),
+  getRepliesByThought: (thoughtId) => apiRequest(`/replies/${encodeURIComponent(thoughtId)}`),
+  uploadFile: (body) => apiRequest('/uploads', { method: 'POST', body: JSON.stringify(body) }),
   getConversations: () => apiRequest('/conversations'),
   sendMessage: (convId, body) =>
-    apiRequest(`/conversations/${convId}/messages`, { method: 'POST', body: JSON.stringify(body) }),
+    apiRequest(`/conversations/${encodeURIComponent(convId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   markConversationRead: (convId) =>
-    apiRequest(`/conversations/${convId}/read`, { method: 'PATCH' }),
+    apiRequest(`/conversations/${encodeURIComponent(convId)}/read`, { method: 'PATCH' }),
   deleteMessage: (convId, msgId) =>
-    apiRequest(`/conversations/${convId}/messages/${msgId}`, { method: 'DELETE' }),
+    apiRequest(
+      `/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
+      { method: 'DELETE' }
+    ),
   getNotifications: () => apiRequest('/notifications'),
-  markNotificationRead: (id) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
+  markNotificationRead: (id) =>
+    apiRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
   markAllNotificationsRead: () => apiRequest('/notifications/read-all', { method: 'PATCH' }),
+  getJobsState: () => apiRequest('/jobs/state'),
+  toggleSaveJob: (jobId) =>
+    apiRequest(`/jobs/${encodeURIComponent(jobId)}/save`, { method: 'POST' }),
+  applyToJob: (jobId, body) =>
+    apiRequest(`/jobs/${encodeURIComponent(jobId)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getCalls: () => apiRequest('/calls'),
+  startCall: (body) => apiRequest('/calls', { method: 'POST', body: JSON.stringify(body) }),
+  endCall: (callId, body = {}) =>
+    apiRequest(`/calls/${encodeURIComponent(callId)}/end`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  subscribeNewsletter: (body) =>
+    apiRequest('/newsletter', { method: 'POST', body: JSON.stringify(body) }),
 };

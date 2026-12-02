@@ -43,6 +43,16 @@
       )
       .join('');
 
+    const aiFallbackMarkup =
+      !replyMarkup && thought.aiResponse
+        ? `
+          <div class="reply-box">
+            <div class="reply-header">AI Solution</div>
+            <div style="white-space: pre-wrap;">${escapeHtml(thought.aiResponse)}</div>
+          </div>
+        `
+        : '';
+
     return `
       <div class="thought-item">
         <div class="thought-meta">
@@ -55,7 +65,7 @@
         </div>
         ${thought.title ? `<strong style="display:block; margin-bottom:4px;">${escapeHtml(thought.title)}</strong>` : ''}
         <p style="white-space: pre-wrap; font-size: 0.9rem;">${escapeHtml(thought.message)}</p>
-        ${replyMarkup || '<p class="muted" style="margin-top:8px;">Awaiting consultant/AI solution...</p>'}
+        ${replyMarkup || aiFallbackMarkup || '<p class="muted" style="margin-top:8px;">Awaiting consultant/AI solution...</p>'}
       </div>
     `;
   };
