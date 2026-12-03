@@ -22,7 +22,7 @@ const { sendResponse } = require('./utils/response');
 const app = express();
 
 const VERCEL_PROJECT_ORIGIN_REGEX =
-  /^https:\/\/(?:think-?here|over-?think)(?:-[a-zA-Z0-9-]+)?\.vercel\.app$/i;
+  /^https:\/\/(?:think(?:here)?|over-?think)(?:-[a-zA-Z0-9-]+)?\.vercel\.app$/i;
 const LOCAL_OR_LAN_ORIGIN_REGEX =
   /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2}|[a-zA-Z0-9-]+\.local)(?::\d+)?|(?:capacitor|ionic):\/\/localhost)$/i;
 

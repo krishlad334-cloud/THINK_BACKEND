@@ -117,14 +117,14 @@ You can deploy automatically using the root `render.yaml` Blueprint or manually:
    - `EMAIL_FROM` = `OverThink <no-reply@yourdomain.com>` (verified sender in Resend/Brevo)
    - `RESEND_API_KEY` or `BREVO_API_KEY` = your HTTPS email API key (or `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS` if using `smtp`)
    *(Render automatically sets `PORT`; do not hardcode a different `PORT`.)*
-4. Deploy and verify `https://overthink-backend.onrender.com/health` returns `200 OK`.
+4. Deploy and verify `https://think-backend-2ren.onrender.com/health` returns `200 OK` (and `/api/health` shows `"dbReady": true`).
 
 ### 2. Update Frontend URL & Redeploy Vercel
 1. Go to **Vercel Dashboard -> Project Settings -> Environment Variables**.
-2. Set `VITE_API_URL` = `https://overthink-backend.onrender.com/api`.
+2. Set `VITE_API_URL` = `https://think-backend-2ren.onrender.com/api`.
 3. Save and open **Deployments -> ... -> Redeploy** (required so Vite bakes the updated `VITE_API_URL` into the production build).
 
 ### 3. Keep the Backend Awake
 Render Free Web Services spin down after **15 minutes** of inactivity (causing ~30–60s cold starts):
-- **Free option (UptimeRobot)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pointing to `https://overthink-backend.onrender.com/health` with a **5-minute** interval.
+- **Free option (UptimeRobot)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pointing to `https://think-backend-2ren.onrender.com/health` with a **5-minute** interval.
 - **Paid alternative (Render Starter+)**: Upgrading your Render Web Service from **Free** to **Starter** or higher keeps the instance running 24/7 with zero spin-down or cold-start delays.

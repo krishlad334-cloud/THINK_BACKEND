@@ -6,7 +6,7 @@
  * - Local development (.env.local):
  *     VITE_API_URL=http://localhost:5000/api
  * - Production (Vercel Project Settings -> Environment Variables, then Redeploy):
- *     VITE_API_URL=https://overthink-backend.onrender.com/api
+ *     VITE_API_URL=https://think-backend-2ren.onrender.com/api
  *
  * Note: Trailing slashes are trimmed automatically. Upload endpoints return paths
  * under `/uploads/<id>`; use `resolveAssetUrl(upload.url)` to prepend `API_BASE_URL`.
@@ -17,7 +17,7 @@ const normalizeApiBaseUrl = (rawUrl) => {
   return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
 };
 
-const PRODUCTION_API_URL = 'https://overthink-backend.onrender.com/api';
+const PRODUCTION_API_URL = 'https://think-backend-2ren.onrender.com/api';
 const REQUEST_TIMEOUT_MS = 45000;
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
 const WAKE_RETRY_DELAY_MS = 6000;
