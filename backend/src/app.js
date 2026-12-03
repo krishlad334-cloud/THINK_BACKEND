@@ -35,15 +35,34 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'http://127.0.0.1:5500',
 ];
 
+const normalizeOriginEntry = (rawOrigin) => {
+  const cleaned = String(rawOrigin || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+
+  if (!cleaned) return '';
+  if (cleaned === '*') return '*';
+
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back to trimmed string for custom schemes or non-URL values
+  }
+
+  return cleaned.replace(/\/+$/, '');
+};
+
 const parseAllowedOrigins = () => {
   const configured = String(process.env.CLIENT_URL || '')
     .split(',')
-    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .map(normalizeOriginEntry)
     .filter(Boolean);
 
-  const renderExternalUrl = String(process.env.RENDER_EXTERNAL_URL || '')
-    .trim()
-    .replace(/\/+$/, '');
+  const renderExternalUrl = normalizeOriginEntry(process.env.RENDER_EXTERNAL_URL || '');
 
   return [...new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured, ...(renderExternalUrl ? [renderExternalUrl] : [])])];
 };
@@ -53,7 +72,7 @@ const isOriginAllowed = (origin) => {
     return true;
   }
 
-  const normalizedOrigin = String(origin || '').replace(/\/+$/, '');
+  const normalizedOrigin = normalizeOriginEntry(origin);
   const allowedOrigins = parseAllowedOrigins();
 
   if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
@@ -116,16 +135,78 @@ const apiHealthHandler = (_req, res) => {
   });
 };
 
-const requireDatabaseReady = (_req, _res, next) => {
-  if (mongoose.connection.readyState !== 1) {
+const DB_READY_WAIT_MS = Number(process.env.DB_READY_WAIT_MS) || 12000;
+let pendingDbReadyPromise = null;
+
+const waitForDatabaseReady = () => {
+  if (mongoose.connection.readyState === 1) return Promise.resolve(true);
+  if (mongoose.connection.readyState !== 2) return Promise.resolve(false);
+
+  if (!pendingDbReadyPromise) {
+    pendingDbReadyPromise = new Promise((resolve) => {
+      let settled = false;
+
+      const finish = (ready) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        mongoose.connection.off('connected', onConnected);
+        mongoose.connection.off('error', onFailed);
+        mongoose.connection.off('disconnected', onFailed);
+        pendingDbReadyPromise = null;
+        resolve(ready);
+      };
+
+      const onConnected = () => finish(true);
+      const onFailed = () => finish(mongoose.connection.readyState === 1);
+      const timer = setTimeout(
+        () => finish(mongoose.connection.readyState === 1),
+        DB_READY_WAIT_MS
+      );
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
+      mongoose.connection.once('connected', onConnected);
+      mongoose.connection.once('error', onFailed);
+      mongoose.connection.once('disconnected', onFailed);
+
+      // Re-check after registering listeners in case connection completed concurrently
+      if (mongoose.connection.readyState === 1) {
+        finish(true);
+      } else if (mongoose.connection.readyState !== 2) {
+        finish(false);
+      }
+    });
+  }
+
+  return pendingDbReadyPromise;
+};
+
+const requireDatabaseReady = async (req, res, next) => {
+  try {
+    if (mongoose.connection.readyState === 1) {
+      return next();
+    }
+
+    const ready = await waitForDatabaseReady();
+    if (res.writableEnded || req.aborted) {
+      return undefined;
+    }
+
+    if (ready || mongoose.connection.readyState === 1) {
+      return next();
+    }
+
     return next(
       new AppError(
         'Database is connecting or unavailable. Please try again in a few seconds.',
         503
       )
     );
+  } catch (err) {
+    return next(err);
   }
-  return next();
 };
 
 app.set('trust proxy', 1);

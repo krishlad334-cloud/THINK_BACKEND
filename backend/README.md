@@ -47,7 +47,7 @@ Copy `backend/.env.example` to `backend/.env` for local development.
 | `MONGO_URI` | MongoDB connection string (**required**) | `mongodb+srv://...` |
 | `JWT_SECRET` | Secret key used to sign/verify JWT tokens (**required**) | 64+ char random string |
 | `JWT_EXPIRES_IN` | JWT token lifetime | `7d` |
-| `CLIENT_URL` | Comma-separated exact CORS origins (also allows `https://thinkhere-*.vercel.app` previews) | `https://thinkhere.vercel.app` |
+| `CLIENT_URL` | Comma-separated exact CORS origins (also allows `https://think-here-*.vercel.app` previews) | `https://think-here.vercel.app` |
 | `EMAIL_PROVIDER` | Email transport: `none`, `resend`, `brevo`, or `smtp` | `resend` (recommended on Render) |
 | `EMAIL_FROM` | Sender display name and verified address | `OverThink <no-reply@example.com>` |
 | `RESEND_API_KEY` | API key when `EMAIL_PROVIDER=resend` | `re_...` |
@@ -112,7 +112,7 @@ You can deploy automatically using the root `render.yaml` Blueprint or manually:
    - `MONGO_URI` = MongoDB Atlas `mongodb+srv://...` connection string
    - `JWT_SECRET` = strong 64+ character random secret (`node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`)
    - `JWT_EXPIRES_IN` = `7d`
-   - `CLIENT_URL` = `https://thinkhere.vercel.app` *(comma-separated if adding more exact origins such as `http://localhost:5173`; Vercel previews matching `https://thinkhere-*.vercel.app` are already permitted)*
+   - `CLIENT_URL` = `https://think-here.vercel.app` *(comma-separated if adding more exact origins such as `http://localhost:5173`; Vercel previews matching `https://think-here-*.vercel.app` are already permitted)*
    - `EMAIL_PROVIDER` = `resend` or `brevo` (recommended over `smtp` since Render free instances may block outbound SMTP; set `none` to disable emails)
    - `EMAIL_FROM` = `OverThink <no-reply@yourdomain.com>` (verified sender in Resend/Brevo)
    - `RESEND_API_KEY` or `BREVO_API_KEY` = your HTTPS email API key (or `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`, `EMAIL_USER`, `EMAIL_PASS` if using `smtp`)

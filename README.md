@@ -2,7 +2,7 @@
 
 Express + MongoDB backend API (`backend/`) for **OverThink**.
 
-Live React/Vite frontend: `https://thinkhere.vercel.app/`
+Live React/Vite frontend: `https://think-here.vercel.app/`
 
 ---
 
@@ -42,7 +42,7 @@ Set these **Environment Variables** in Render:
 - `MONGO_URI` = MongoDB Atlas `mongodb+srv://...` connection string
 - `JWT_SECRET` = strong random 64+ character secret
 - `JWT_EXPIRES_IN` = `7d`
-- `CLIENT_URL` = `https://thinkhere.vercel.app` *(comma-separated for additional exact origins; Vercel previews matching `https://thinkhere-*.vercel.app` are allowed automatically)*
+- `CLIENT_URL` = `https://think-here.vercel.app` *(comma-separated for additional exact origins; Vercel previews matching `https://think-here-*.vercel.app` are allowed automatically)*
 - Email (Render free plans may block outbound SMTP, so prefer HTTPS):
   - `EMAIL_PROVIDER` = `resend` | `brevo` | `smtp` | `none`
   - `EMAIL_FROM` = `OverThink <no-reply@yourdomain.com>`

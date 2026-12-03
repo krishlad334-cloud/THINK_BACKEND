@@ -1,5 +1,5 @@
 /**
- * Drop-in API client for the OverThink React + Vite frontend (https://thinkhere.vercel.app)
+ * Drop-in API client for the OverThink React + Vite frontend (https://think-here.vercel.app)
  * Save inside your React project as: src/lib/api.js
  *
  * Environment configuration:

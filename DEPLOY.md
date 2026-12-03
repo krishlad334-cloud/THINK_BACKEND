@@ -21,7 +21,7 @@ You can use the root `render.yaml` Blueprint or configure manually in [Render](h
 | `MONGO_URI` | `mongodb+srv://...` | Yes |
 | `JWT_SECRET` | Strong 64+ char random string | Yes |
 | `JWT_EXPIRES_IN` | `7d` | Recommended |
-| `CLIENT_URL` | `https://thinkhere.vercel.app` (comma-separated if adding more origins; `https://thinkhere-*.vercel.app` previews are also allowed) | Yes |
+| `CLIENT_URL` | `https://think-here.vercel.app` (comma-separated if adding more origins; `https://think-here-*.vercel.app` previews are also allowed) | Yes |
 | `EMAIL_PROVIDER` | `resend` \| `brevo` \| `smtp` \| `none` (use `resend` or `brevo` on Render free plan) | Recommended |
 | `EMAIL_FROM` | `OverThink <no-reply@yourdomain.com>` | If sending emails |
 | `RESEND_API_KEY` | Your Resend API key (`EMAIL_PROVIDER=resend`) | Optional |
