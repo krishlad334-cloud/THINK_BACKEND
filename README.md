@@ -1,6 +1,6 @@
 # THINK_BACKEND (OverThink)
 
-Express backend API skeleton (`backend/`) for **OverThink** — ready for a fresh database setup.
+Express + MongoDB backend API (`backend/`) for **OverThink**.
 
 Live React/Vite frontend: `https://thinkhere.vercel.app/`
 
@@ -8,7 +8,7 @@ Live React/Vite frontend: `https://thinkhere.vercel.app/`
 
 ## Repository Layout
 
-- `backend/` — Node.js (>=20) + Express REST API skeleton (`src/server.js`)
+- `backend/` — Node.js (>=20) + Express + Mongoose REST API (`src/server.js`)
 - `backend/docs/react-api-adapter.js` — Drop-in Vite/React API client (`VITE_API_URL`)
 - `render.yaml` — Render Web Service Blueprint (`rootDir: backend`)
 - `DEPLOY.md` — Condensed deployment reference
@@ -17,7 +17,7 @@ Live React/Vite frontend: `https://thinkhere.vercel.app/`
 
 ## Local Development
 
-1. Copy `backend/.env.example` to `backend/.env` and set `JWT_SECRET`.
+1. Copy `backend/.env.example` to `backend/.env` and set `MONGO_URI` and `JWT_SECRET`.
 2. Start the backend (`0.0.0.0:5000`):
    ```bash
    cd backend
@@ -39,6 +39,7 @@ Deploy using `render.yaml` (**New + -> Blueprint**) or create a Web Service manu
 
 Set these **Environment Variables** in Render:
 - `NODE_ENV` = `production`
+- `MONGO_URI` = MongoDB Atlas `mongodb+srv://...` connection string
 - `JWT_SECRET` = strong random 64+ character secret
 - `JWT_EXPIRES_IN` = `7d`
 - `CLIENT_URL` = `https://thinkhere.vercel.app` *(comma-separated for additional exact origins; Vercel previews matching `https://thinkhere-*.vercel.app` are allowed automatically)*

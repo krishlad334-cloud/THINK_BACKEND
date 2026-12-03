@@ -1,22 +1,8 @@
 const { body, param, query, validationResult } = require('express-validator');
 const { AppError } = require('../middleware/errorHandler');
-
-const USER_ROLES = ['user', 'client', 'consultant', 'admin'];
-const THOUGHT_CATEGORIES = ['business', 'career', 'personal', 'other'];
-const SOLVER_TYPES = ['human', 'ai'];
-const THOUGHT_STATUSES = [
-  'pending',
-  'pending_human',
-  'accepted',
-  'in_progress',
-  'answered',
-  'resolved',
-  'ai_fallback',
-  'closed',
-];
-const URGENCY_LEVELS = ['Standard', 'Priority', 'Urgent'];
-const RESPONDER_TYPES = ['consultant', 'admin', 'AI'];
-const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+const { USER_ROLES } = require('../models/User');
+const { THOUGHT_CATEGORIES, SOLVER_TYPES, THOUGHT_STATUSES, URGENCY_LEVELS } = require('../models/Thought');
+const { RESPONDER_TYPES } = require('../models/Reply');
 
 const normalizeCategory = (value) => {
   if (typeof value !== 'string') return value;
@@ -335,15 +321,12 @@ const listThoughtsRules = [
 ];
 
 const idParamRule = (paramName = 'id') => [
-  param(paramName)
-    .trim()
-    .matches(SAFE_ID_REGEX)
-    .withMessage(`Invalid ${paramName} format`),
+  param(paramName).isMongoId().withMessage(`Invalid ${paramName} format`),
   handleValidation,
 ];
 
 const updateStatusRules = [
-  param('id').trim().matches(SAFE_ID_REGEX).withMessage('Invalid thought ID format'),
+  param('id').isMongoId().withMessage('Invalid thought ID format'),
   body('status')
     .trim()
     .toLowerCase()
@@ -361,7 +344,7 @@ const createReplyRules = [
       if (!thoughtId) {
         throw new Error('Thought ID is required');
       }
-      if (!SAFE_ID_REGEX.test(String(thoughtId).trim())) {
+      if (!/^[a-fA-F0-9]{24}$/.test(String(thoughtId))) {
         throw new Error('Invalid thought ID format');
       }
       return true;
@@ -385,7 +368,7 @@ const createReplyRules = [
 ];
 
 const sendMessageRules = [
-  param('id').trim().matches(SAFE_ID_REGEX).withMessage('Invalid conversation ID format'),
+  param('id').isMongoId().withMessage('Invalid conversation ID format'),
   body('text')
     .custom((value, { req }) => {
       const hasText = typeof value === 'string' && value.trim().length > 0;
@@ -505,7 +488,7 @@ const startCallRules = [
 ];
 
 const endCallRules = [
-  param('id').trim().matches(SAFE_ID_REGEX).withMessage('Invalid id format'),
+  param('id').isMongoId().withMessage('Invalid id format'),
   body('durationSeconds')
     .optional()
     .isFloat({ min: 0, max: 86400 })

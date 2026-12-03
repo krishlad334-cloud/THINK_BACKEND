@@ -1,12 +1,377 @@
-const { notImplementedHandler } = require('../middleware/errorHandler');
+const Thought = require('../models/Thought');
+const Conversation = require('../models/Conversation');
+const Notification = require('../models/Notification');
+const User = require('../models/User');
+const { AppError } = require('../middleware/errorHandler');
+const { sendResponse } = require('../utils/response');
+const { sanitizeStringArray, sanitizeTags, sanitizeAttachments } = require('../utils/sanitize');
+
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const buildThoughtPopulateSpec = ({ includeConsultantEmail = false } = {}) => [
+  { path: 'user', select: 'name email role avatar' },
+  {
+    path: 'assignedConsultant',
+    select: includeConsultantEmail ? 'name email role avatar' : 'name role avatar',
+  },
+  {
+    path: 'replies',
+    options: { sort: { createdAt: 1 } },
+    populate: { path: 'responder', select: 'name role avatar' },
+  },
+];
+
+const THOUGHT_POPULATE_SPEC = buildThoughtPopulateSpec();
+
+const fetchPaginatedThoughts = async (filter, { page, limit, includeConsultantEmail = false }) => {
+  const skip = (page - 1) * limit;
+  const [thoughts, total] = await Promise.all([
+    Thought.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate(buildThoughtPopulateSpec({ includeConsultantEmail })),
+    Thought.countDocuments(filter),
+  ]);
+
+  return {
+    thoughts,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+};
+
+const isPrivilegedOrOwner = (reqUser, thought) => {
+  if (!reqUser) return false;
+  if (['consultant', 'admin'].includes(reqUser.role)) return true;
+  if (thought.user && thought.user._id && thought.user._id.equals(reqUser._id)) return true;
+  if (thought.user && typeof thought.user.equals === 'function' && thought.user.equals(reqUser._id)) return true;
+  return Boolean(thought.email && reqUser.email && thought.email.toLowerCase() === reqUser.email.toLowerCase());
+};
+
+const createThought = async (req, res, next) => {
+  try {
+    const name = (req.body.name || req.user?.name || '').trim();
+    const email = (req.body.email || req.user?.email || '').trim().toLowerCase();
+    const message = (req.body.message || '').trim();
+    const title = (req.body.title || message.split('\n')[0].slice(0, 80)).trim();
+    const description = (req.body.description || message).trim();
+
+    const thought = await Thought.create({
+      user: req.user ? req.user._id : null,
+      name,
+      email,
+      title,
+      description,
+      category: req.body.category || 'other',
+      message,
+      solverType: req.body.solverType || 'human',
+      urgency: req.body.urgency || 'Standard',
+      tags: sanitizeTags(req.body.tags, req.body.category),
+      attachments: sanitizeAttachments(req.body.attachments),
+    });
+
+    Notification.create({
+      recipient: null,
+      recipientRole: 'consultant',
+      title: 'New OverThink Submitted',
+      message: `${thought.name} submitted: "${thought.title.slice(0, 45)}"`,
+      type: 'thought_matched',
+      thought: thought._id,
+    }).catch((err) => console.warn('[Notification Error]', err.message));
+
+    await thought.populate([
+      { path: 'user', select: 'name email role avatar' },
+      { path: 'assignedConsultant', select: 'name role avatar' },
+    ]);
+
+    return sendResponse(
+      res,
+      201,
+      'Your thought has been submitted! Expect a solution within 24 hours.',
+      { thought }
+    );
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const getThoughts = async (req, res, next) => {
+  try {
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 10;
+
+    const filter = {};
+    if (req.query.status) filter.status = req.query.status;
+    if (req.query.category) filter.category = req.query.category;
+    if (req.query.solverType) filter.solverType = req.query.solverType;
+
+    if (req.query.q && String(req.query.q).trim()) {
+      const regex = new RegExp(escapeRegex(String(req.query.q).trim()), 'i');
+      filter.$or = [
+        { name: regex },
+        { email: regex },
+        { title: regex },
+        { message: regex },
+      ];
+    }
+
+    const result = await fetchPaginatedThoughts(filter, {
+      page,
+      limit,
+      includeConsultantEmail: true,
+    });
+
+    return sendResponse(res, 200, 'Thoughts fetched successfully.', result);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const getMyThoughts = async (req, res, next) => {
+  try {
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 20;
+
+    const filter = {
+      $or: [{ user: req.user._id }, { email: req.user.email.toLowerCase() }],
+    };
+
+    if (req.query.status) filter.status = req.query.status;
+    if (req.query.category) filter.category = req.query.category;
+
+    const result = await fetchPaginatedThoughts(filter, { page, limit });
+
+    return sendResponse(res, 200, 'Your thoughts fetched successfully.', result);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const getThoughtById = async (req, res, next) => {
+  try {
+    const thought = await Thought.findById(req.params.id)
+      .populate('user', 'name role avatar')
+      .populate('assignedConsultant', 'name role avatar')
+      .populate({
+        path: 'replies',
+        options: { sort: { createdAt: 1 } },
+        populate: { path: 'responder', select: 'name role avatar' },
+      });
+
+    if (!thought) {
+      return next(new AppError('Thought not found.', 404));
+    }
+
+    const result = thought.toJSON();
+    if (!isPrivilegedOrOwner(req.user, thought)) {
+      delete result.email;
+    }
+
+    return sendResponse(res, 200, 'Thought fetched successfully.', {
+      thought: result,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const acceptThought = async (req, res, next) => {
+  try {
+    const thought = await Thought.findById(req.params.id).populate('user', 'name avatar');
+    if (!thought) {
+      return next(new AppError('Thought not found.', 404));
+    }
+
+    const existingConv = await Conversation.findOne({ thought: thought._id });
+    if (existingConv) {
+      if (existingConv.consultant.equals(req.user._id) || req.user.role === 'admin') {
+        await thought.populate(THOUGHT_POPULATE_SPEC);
+        return sendResponse(res, 200, 'You already accepted this OverThink.', {
+          thought,
+          conversation: existingConv,
+          alreadyAccepted: true,
+        });
+      }
+      return next(new AppError('This OverThink has already been accepted by another consultant.', 409));
+    }
+
+    const claimedThought = await Thought.findOneAndUpdate(
+      {
+        _id: thought._id,
+        $or: [{ assignedConsultant: null }, { assignedConsultant: req.user._id }],
+      },
+      {
+        $set: {
+          status: 'accepted',
+          assignedConsultant: req.user._id,
+        },
+      },
+      { returnDocument: 'after' }
+    ).populate('user', 'name email role avatar');
+
+    if (!claimedThought) {
+      return next(new AppError('This OverThink has already been claimed by another consultant.', 409));
+    }
+
+    let conversation;
+    try {
+      conversation = await Conversation.create({
+        thought: claimedThought._id,
+        client: claimedThought.user ? claimedThought.user._id : null,
+        clientName: claimedThought.name,
+        clientAvatar: claimedThought.user?.avatar || '',
+        consultant: req.user._id,
+        consultantName: req.user.name,
+        consultantAvatar: req.user.avatar || '',
+        status: 'accepted',
+        messages: [
+          {
+            sender: claimedThought.user ? claimedThought.user._id : null,
+            senderName: claimedThought.name,
+            senderAvatar: claimedThought.user?.avatar || '',
+            senderRole: 'client',
+            isProblemPost: true,
+            problemTitle: claimedThought.title || claimedThought.message.slice(0, 80),
+            problemDescription: claimedThought.description || claimedThought.message,
+            text: claimedThought.message,
+            attachments: claimedThought.attachments || [],
+            isRead: true,
+          },
+        ],
+      });
+    } catch (convErr) {
+      if (convErr.code === 11000) {
+        const raceConv = await Conversation.findOne({ thought: claimedThought._id });
+        if (raceConv && (raceConv.consultant.equals(req.user._id) || req.user.role === 'admin')) {
+          await claimedThought.populate(THOUGHT_POPULATE_SPEC);
+          return sendResponse(res, 200, 'You already accepted this OverThink.', {
+            thought: claimedThought,
+            conversation: raceConv,
+            alreadyAccepted: true,
+          });
+        }
+        return next(new AppError('This OverThink has already been accepted by another consultant.', 409));
+      }
+      throw convErr;
+    }
+
+    if (claimedThought.user) {
+      Notification.create({
+        recipient: claimedThought.user._id,
+        recipientRole: 'client',
+        title: 'OverThink Accepted!',
+        message: `${req.user.name} accepted your OverThink and opened a consultation room.`,
+        type: 'thought_accepted',
+        thought: claimedThought._id,
+        conversation: conversation._id,
+      }).catch((err) => console.warn('[Notification Error]', err.message));
+    }
+
+    await claimedThought.populate('assignedConsultant', 'name role avatar');
+
+    return sendResponse(res, 201, 'OverThink accepted and consultation room created.', {
+      thought: claimedThought,
+      conversation,
+      alreadyAccepted: false,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const updateThoughtStatus = async (req, res, next) => {
+  try {
+    const { status, solution, aiResponse, aiDiagnosticPlan } = req.body;
+
+    const thought = await Thought.findById(req.params.id);
+    if (!thought) {
+      return next(new AppError('Thought not found.', 404));
+    }
+
+    thought.status = status;
+    if (solution !== undefined) thought.solution = solution;
+    if (aiResponse !== undefined) thought.aiResponse = String(aiResponse || '').trim();
+    if (Array.isArray(aiDiagnosticPlan)) {
+      thought.aiDiagnosticPlan = sanitizeStringArray(aiDiagnosticPlan, 25, 500);
+    }
+
+    if (['accepted', 'in_progress', 'answered', 'resolved'].includes(status) && !thought.assignedConsultant) {
+      thought.assignedConsultant = req.user._id;
+    }
+
+    await thought.save();
+
+    await Conversation.updateOne({ thought: thought._id }, { $set: { status } });
+
+    await thought.populate(THOUGHT_POPULATE_SPEC);
+
+    return sendResponse(res, 200, `Thought status updated to ${status}.`, {
+      thought,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const toggleUserThoughtList = async (req, res, next, { field, flagKey, addedMessage, removedMessage }) => {
+  try {
+    const thoughtId = String(req.params.id || '').trim();
+    const currentList = Array.isArray(req.user[field]) ? req.user[field] : [];
+    const exists = currentList.includes(thoughtId);
+
+    if (!exists) {
+      const thoughtExists = await Thought.exists({ _id: thoughtId });
+      if (!thoughtExists) {
+        return next(new AppError('Thought not found.', 404));
+      }
+    }
+
+    const updateOp = exists
+      ? { $pull: { [field]: thoughtId } }
+      : { $addToSet: { [field]: thoughtId } };
+
+    const updatedUser = await User.findByIdAndUpdate(req.user._id, updateOp, {
+      returnDocument: 'after',
+    });
+
+    return sendResponse(res, 200, exists ? removedMessage : addedMessage, {
+      thoughtId,
+      [flagKey]: !exists,
+      [field]: updatedUser[field],
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const toggleSaveThought = (req, res, next) =>
+  toggleUserThoughtList(req, res, next, {
+    field: 'savedThoughts',
+    flagKey: 'isSaved',
+    addedMessage: 'Thought bookmarked.',
+    removedMessage: 'Bookmark removed.',
+  });
+
+const toggleMuteThought = (req, res, next) =>
+  toggleUserThoughtList(req, res, next, {
+    field: 'mutedThoughtIds',
+    flagKey: 'isMuted',
+    addedMessage: 'Thought muted.',
+    removedMessage: 'Thought unmuted.',
+  });
 
 module.exports = {
-  createThought: notImplementedHandler('Submit thought'),
-  getThoughts: notImplementedHandler('Thoughts list'),
-  getMyThoughts: notImplementedHandler('My thoughts'),
-  getThoughtById: notImplementedHandler('Thought lookup'),
-  acceptThought: notImplementedHandler('Accept thought'),
-  updateThoughtStatus: notImplementedHandler('Update thought status'),
-  toggleSaveThought: notImplementedHandler('Toggle save thought'),
-  toggleMuteThought: notImplementedHandler('Toggle mute thought'),
+  createThought,
+  getThoughts,
+  getMyThoughts,
+  getThoughtById,
+  acceptThought,
+  updateThoughtStatus,
+  toggleSaveThought,
+  toggleMuteThought,
 };

@@ -18,6 +18,7 @@ You can use the root `render.yaml` Blueprint or configure manually in [Render](h
 | Key | Value | Required |
 | --- | --- | --- |
 | `NODE_ENV` | `production` | Yes |
+| `MONGO_URI` | `mongodb+srv://...` | Yes |
 | `JWT_SECRET` | Strong 64+ char random string | Yes |
 | `JWT_EXPIRES_IN` | `7d` | Recommended |
 | `CLIENT_URL` | `https://thinkhere.vercel.app` (comma-separated if adding more origins; `https://thinkhere-*.vercel.app` previews are also allowed) | Yes |

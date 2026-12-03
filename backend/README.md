@@ -1,6 +1,6 @@
 # OverThink Backend API
 
-Node.js and Express REST API skeleton for **OverThink** — ready for a fresh database setup.
+Node.js, Express, and MongoDB REST API for **OverThink**.
 
 ---
 
@@ -12,8 +12,11 @@ THINK_BACKEND/
 ├── README.md                         # Root overview & deployment guide
 ├── DEPLOY.md                         # Deployment checklist
 └── backend/
+    ├── config/
+    │   └── db.js                     # MongoDB connection & normalization helper
     ├── src/
-    │   ├── controllers/              # Route handler stubs ready for fresh DB integration
+    │   ├── controllers/              # Route handlers backed by Mongoose models
+    │   ├── models/                   # Mongoose schemas (User, Thought, Reply, Conversation, ...)
     │   ├── routes/                   # Express routers mounted under /api/*
     │   ├── middleware/               # auth, errorHandler, rateLimiters, validate
     │   ├── utils/
@@ -21,7 +24,7 @@ THINK_BACKEND/
     │   │   ├── sanitize.js           # Input array/attachment sanitization helpers
     │   │   └── sendEmail.js          # Resend / Brevo HTTPS email + SMTP fallback
     │   ├── app.js                    # Express setup, Helmet, CORS, /health, /api/* routes
-    │   └── server.js                 # Binds 0.0.0.0:PORT with graceful shutdown
+    │   └── server.js                 # Connects MongoDB and binds 0.0.0.0:PORT with graceful shutdown
     ├── docs/
     │   └── react-api-adapter.js      # Vite/React API client reference (VITE_API_URL)
     ├── .env                          # Local secrets (gitignored, never commit)
@@ -41,6 +44,7 @@ Copy `backend/.env.example` to `backend/.env` for local development.
 | --- | --- | --- |
 | `NODE_ENV` | Runtime environment (`development` \| `production`) | `production` |
 | `PORT` | Port the Express server listens on (Render injects automatically) | `5000` |
+| `MONGO_URI` | MongoDB connection string (**required**) | `mongodb+srv://...` |
 | `JWT_SECRET` | Secret key used to sign/verify JWT tokens (**required**) | 64+ char random string |
 | `JWT_EXPIRES_IN` | JWT token lifetime | `7d` |
 | `CLIENT_URL` | Comma-separated exact CORS origins (also allows `https://thinkhere-*.vercel.app` previews) | `https://thinkhere.vercel.app` |
@@ -79,9 +83,9 @@ All responses share `{ "success": boolean, "message": string, "data": any }`.
 
 - **`GET /`** — Returns `200 OK` API status summary.
 - **`GET /health`** — Lightweight liveness endpoint returning `200 OK` immediately (used by Render health checks and UptimeRobot keep-alive).
-- **`GET /api/health`** — Returns `200 OK` with API status and `database: "not_configured"` until a database is wired up.
+- **`GET /api/health`** — Returns `200 OK` with API status and live MongoDB connection state (`connected`, `dbReady`, `dbName`).
 
-### Scaffolded API Routes (`501 Not Implemented` until connected to a database)
+### API Routes
 
 - **`/api/auth`** — `POST /register`, `POST /login`, `POST /reset-password`, `GET /me`, `PATCH /me`, `GET /consultants`
 - **`/api/thoughts`** — `GET /my`, `POST /`, `GET /`, `GET /:id`, `POST /:id/accept`, `PATCH /:id/status`, `POST /:id/save`, `PATCH /:id/mute`
@@ -105,6 +109,7 @@ You can deploy automatically using the root `render.yaml` Blueprint or manually:
    - **Health Check Path**: `/health`
 3. Add these **Environment Variables** in Render:
    - `NODE_ENV` = `production`
+   - `MONGO_URI` = MongoDB Atlas `mongodb+srv://...` connection string
    - `JWT_SECRET` = strong 64+ character random secret (`node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`)
    - `JWT_EXPIRES_IN` = `7d`
    - `CLIENT_URL` = `https://thinkhere.vercel.app` *(comma-separated if adding more exact origins such as `http://localhost:5173`; Vercel previews matching `https://thinkhere-*.vercel.app` are already permitted)*

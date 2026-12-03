@@ -12,19 +12,10 @@ const notFoundHandler = (req, _res, next) => {
   next(new AppError(`Route not found: ${req.method} ${req.originalUrl}`, 404));
 };
 
-const notImplementedHandler = (feature = 'This endpoint') => (_req, _res, next) => {
-  next(
-    new AppError(
-      `${feature} is not connected to a database yet. Set up a fresh database to enable it.`,
-      501
-    )
-  );
-};
-
 const errorHandler = (err, _req, res, _next) => {
   let statusCode = err.statusCode || err.status || 500;
   let message = err.message || 'Internal server error';
-  const data = err.data || null;
+  let data = err.data || null;
 
   if (err.type === 'entity.parse.failed') {
     statusCode = 400;
@@ -34,6 +25,33 @@ const errorHandler = (err, _req, res, _next) => {
   if (err.type === 'entity.too.large') {
     statusCode = 413;
     message = 'Request payload exceeds the maximum allowed size.';
+  }
+
+  if (err.name === 'CastError') {
+    statusCode = 400;
+    message = `Invalid ${err.path}: ${err.value}`;
+  }
+
+  if (err.code === 11000) {
+    statusCode = 409;
+    const fields = Object.keys(err.keyValue || err.keyPattern || {});
+    const field = fields[0] || 'field';
+    message = `A record with that ${field} already exists.`;
+  }
+
+  if (err.code === 13297) {
+    statusCode = 500;
+    message = 'Database configuration error: existing database name casing mismatch.';
+  }
+
+  if (err.name === 'ValidationError') {
+    statusCode = 400;
+    const errors = Object.values(err.errors || {}).map((e) => ({
+      field: e.path,
+      message: e.message,
+    }));
+    message = errors.map((e) => e.message).join('. ') || 'Validation failed';
+    data = { errors };
   }
 
   if (err.name === 'JsonWebTokenError') {
@@ -50,7 +68,7 @@ const errorHandler = (err, _req, res, _next) => {
     statusCode = 403;
   }
 
-  if (statusCode >= 500 && statusCode !== 501) {
+  if (statusCode >= 500) {
     if (process.env.NODE_ENV === 'production') {
       console.error('[Server Error]', err.message);
     } else {
@@ -68,6 +86,5 @@ const errorHandler = (err, _req, res, _next) => {
 module.exports = {
   AppError,
   notFoundHandler,
-  notImplementedHandler,
   errorHandler,
 };

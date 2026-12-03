@@ -6,35 +6,11 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
-const express = require('express');
-const cors = require('cors');
-const mainApp = require('./app');
+const app = require('./app');
 const connectDB = require('../config/db');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = '0.0.0.0';
-
-const app = express();
-
-// Middleware
-app.use(
-  cors({
-    origin: 'http://localhost:5173',
-  })
-);
-
-app.use(express.json());
-
-// Health check route
-app.get('/api/health', (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: 'Backend connected successfully!',
-  });
-});
-
-// Existing application routes and middleware
-app.use(mainApp);
 
 const jwtSecret = String(process.env.JWT_SECRET || '').trim();
 
@@ -76,7 +52,7 @@ const getLanAddresses = () => {
   return addresses;
 };
 
-const shutdown = (signal, exitCode = 0) => {
+const shutdown = async (signal, exitCode = 0) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
 
@@ -84,14 +60,15 @@ const shutdown = (signal, exitCode = 0) => {
 
   if (server) {
     const forceTimer = setTimeout(() => {
-      process.exit(exitCode);
+      connectDB.closeDB().finally(() => process.exit(exitCode));
     }, 5000);
 
     forceTimer.unref();
 
-    server.close(() => {
+    server.close(async () => {
       clearTimeout(forceTimer);
       console.log('HTTP server closed.');
+      await connectDB.closeDB();
       process.exit(exitCode);
     });
 
@@ -99,22 +76,19 @@ const shutdown = (signal, exitCode = 0) => {
       server.closeAllConnections();
     }
   } else {
+    await connectDB.closeDB();
     process.exit(exitCode);
   }
 };
 
-// Start backend after MongoDB connection
 const startServer = async () => {
   try {
-    await connectDB();
-
-    console.log('MongoDB Atlas Connected Successfully!');
+    await connectDB({ exitOnFailure: false });
 
     server = app.listen(PORT, HOST, () => {
       console.log(
         `OverThink backend listening on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`
       );
-
       console.log(`Local access: http://localhost:${PORT}`);
       console.log(`Health check: http://localhost:${PORT}/api/health`);
 
