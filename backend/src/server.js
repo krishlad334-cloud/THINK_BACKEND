@@ -1,3 +1,4 @@
+
 const os = require('os');
 const path = require('path');
 const dotenv = require('dotenv');
@@ -6,23 +7,31 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
 const app = require('./app');
+const connectDB = require('../config/db');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = '0.0.0.0';
 
 const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+
 if (!jwtSecret) {
-  console.error('FATAL: JWT_SECRET is not set in environment variables. Set JWT_SECRET before starting the server.');
+  console.error(
+    'FATAL: JWT_SECRET is not set in environment variables. Set JWT_SECRET before starting the server.'
+  );
   process.exit(1);
 }
 
 if (jwtSecret.startsWith('replace_with_')) {
-  console.error('FATAL: JWT_SECRET still uses an example placeholder. Set a strong random JWT_SECRET before starting the server.');
+  console.error(
+    'FATAL: JWT_SECRET still uses an example placeholder. Set a strong random JWT_SECRET before starting the server.'
+  );
   process.exit(1);
 }
 
 if (process.env.NODE_ENV === 'production' && jwtSecret.length < 32) {
-  console.warn('WARNING: JWT_SECRET is shorter than 32 characters in production. Rotate it to a 64+ character random secret.');
+  console.warn(
+    'WARNING: JWT_SECRET is shorter than 32 characters in production. Rotate it to a 64+ character random secret.'
+  );
 }
 
 let server;
@@ -48,10 +57,12 @@ const shutdown = (signal, exitCode = 0) => {
   isShuttingDown = true;
 
   console.log(`\nReceived ${signal}. Shutting down gracefully...`);
+
   if (server) {
     const forceTimer = setTimeout(() => {
       process.exit(exitCode);
     }, 5000);
+
     forceTimer.unref();
 
     server.close(() => {
@@ -59,6 +70,7 @@ const shutdown = (signal, exitCode = 0) => {
       console.log('HTTP server closed.');
       process.exit(exitCode);
     });
+
     if (typeof server.closeAllConnections === 'function') {
       server.closeAllConnections();
     }
@@ -67,29 +79,43 @@ const shutdown = (signal, exitCode = 0) => {
   }
 };
 
-const startServer = () => {
-  server = app.listen(PORT, HOST, () => {
-    console.log(
-      `OverThink backend listening on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`
-    );
-    console.log(`Local access: http://localhost:${PORT}`);
-    if (process.env.NODE_ENV !== 'production') {
-      getLanAddresses().forEach((ip) => {
-        console.log(`LAN / Mobile access: http://${ip}:${PORT}`);
-      });
-    }
-  });
+// Start backend after MongoDB connection
+const startServer = async () => {
+  try {
+    await connectDB();
 
-  server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-      console.error(
-        `FATAL: Port ${PORT} is already in use. Stop the existing server on port ${PORT} or set a different PORT in backend/.env.`
+    console.log('MongoDB Atlas Connected Successfully!');
+
+    server = app.listen(PORT, HOST, () => {
+      console.log(
+        `OverThink backend listening on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`
       );
-    } else {
-      console.error('HTTP server error:', err.message);
-    }
+
+      console.log(`Local access: http://localhost:${PORT}`);
+
+      if (process.env.NODE_ENV !== 'production') {
+        getLanAddresses().forEach((ip) => {
+          console.log(`LAN / Mobile access: http://${ip}:${PORT}`);
+        });
+      }
+    });
+
+    server.on('error', (err) => {
+      if (err.code === 'EADDRINUSE') {
+        console.error(
+          `FATAL: Port ${PORT} is already in use. Stop the existing server on port ${PORT} or set a different PORT in backend/.env.`
+        );
+      } else {
+        console.error('HTTP server error:', err.message);
+      }
+
+      process.exit(1);
+    });
+
+  } catch (error) {
+    console.error('FATAL: Backend startup failed:', error.message);
     process.exit(1);
-  });
+  }
 };
 
 process.on('unhandledRejection', (err) => {
