@@ -1,16 +1,40 @@
-
 const os = require('os');
 const path = require('path');
 const dotenv = require('dotenv');
 
+// Load environment variables before requiring the app and database config
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
-const app = require('./app');
+const express = require('express');
+const cors = require('cors');
+const mainApp = require('./app');
 const connectDB = require('../config/db');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = '0.0.0.0';
+
+const app = express();
+
+// Middleware
+app.use(
+  cors({
+    origin: 'http://localhost:5173',
+  })
+);
+
+app.use(express.json());
+
+// Health check route
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'Backend connected successfully!',
+  });
+});
+
+// Existing application routes and middleware
+app.use(mainApp);
 
 const jwtSecret = String(process.env.JWT_SECRET || '').trim();
 
@@ -92,6 +116,7 @@ const startServer = async () => {
       );
 
       console.log(`Local access: http://localhost:${PORT}`);
+      console.log(`Health check: http://localhost:${PORT}/api/health`);
 
       if (process.env.NODE_ENV !== 'production') {
         getLanAddresses().forEach((ip) => {
@@ -111,7 +136,6 @@ const startServer = async () => {
 
       process.exit(1);
     });
-
   } catch (error) {
     console.error('FATAL: Backend startup failed:', error.message);
     process.exit(1);
