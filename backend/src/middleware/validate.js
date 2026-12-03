@@ -225,14 +225,14 @@ const resetPasswordRules = [
 
 const createThoughtRules = [
   body('name')
-    .if((_val, { req }) => !req.user || req.body.name !== undefined)
+    .if((val, { req }) => !req.user || (val !== undefined && String(val).trim() !== ''))
     .trim()
     .notEmpty()
     .withMessage('Name is required')
     .isLength({ min: 2, max: 100 })
     .withMessage('Name must be between 2 and 100 characters'),
   body('email')
-    .if((_val, { req }) => !req.user || req.body.email !== undefined)
+    .if((val, { req }) => !req.user || (val !== undefined && String(val).trim() !== ''))
     .trim()
     .notEmpty()
     .withMessage('Email is required')
@@ -292,8 +292,8 @@ const createThoughtRules = [
 const listThoughtsRules = [
   query('page')
     .optional()
-    .isInt({ min: 1 })
-    .withMessage('Page must be a positive integer')
+    .isInt({ min: 1, max: 10000 })
+    .withMessage('Page must be between 1 and 10000')
     .toInt(),
   query('limit')
     .optional()
@@ -479,6 +479,11 @@ const startCallRules = [
     .trim()
     .isLength({ max: 120 })
     .withMessage('participantName cannot exceed 120 characters'),
+  body('participantAvatar')
+    .optional()
+    .isString()
+    .isLength({ max: 1000000 })
+    .withMessage('participantAvatar exceeds maximum length'),
   handleValidation,
 ];
 

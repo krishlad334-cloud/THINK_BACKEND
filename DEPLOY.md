@@ -50,7 +50,6 @@ You can use the root `render.yaml` Blueprint or configure manually in [Render](h
 1. In **Vercel Dashboard -> Settings -> Environment Variables**, add/update:
    - `VITE_API_URL` = `https://overthink-backend.onrender.com/api`
 2. Go to **Deployments -> ... -> Redeploy** so Vite rebuilds with `VITE_API_URL`.
-3. In `frontend/js/api.js`, `PRODUCTION_API_URL` is configured as `https://overthink-backend.onrender.com/api`.
 
 ---
 

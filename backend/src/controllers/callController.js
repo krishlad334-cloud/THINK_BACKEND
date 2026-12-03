@@ -1,7 +1,8 @@
-const mongoose = require('mongoose');
 const CallLog = require('../models/CallLog');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
+
+const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
 
 const getCalls = async (req, res, next) => {
   try {
@@ -20,14 +21,14 @@ const getCalls = async (req, res, next) => {
 const startCall = async (req, res, next) => {
   try {
     const rawThoughtId = String(req.body.thoughtId || '').trim();
-    const isMongoId = mongoose.Types.ObjectId.isValid(rawThoughtId);
+    const isMongoId = OBJECT_ID_HEX_REGEX.test(rawThoughtId);
 
     const call = await CallLog.create({
       caller: req.user._id,
       thought: isMongoId ? rawThoughtId : null,
       thoughtIdRaw: rawThoughtId,
       participantName: String(req.body.participantName || '').trim(),
-      participantAvatar: String(req.body.participantAvatar || '').trim(),
+      participantAvatar: String(req.body.participantAvatar || '').trim().slice(0, 1000000),
       callType: req.body.callType === 'audio' ? 'audio' : 'video',
       status: 'active',
       startedAt: new Date(),

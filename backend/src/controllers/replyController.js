@@ -5,6 +5,7 @@ const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sendThoughtAnsweredEmail } = require('../utils/sendEmail');
+const { sanitizeStringArray } = require('../utils/sanitize');
 
 const createReply = async (req, res, next) => {
   try {
@@ -27,7 +28,7 @@ const createReply = async (req, res, next) => {
       responderType: resolvedResponderType,
       responderName,
       message: message.trim(),
-      actionChecklist: Array.isArray(actionChecklist) ? actionChecklist : [],
+      actionChecklist: sanitizeStringArray(actionChecklist, 30, 300),
     });
 
     thought.status = 'answered';
@@ -63,9 +64,13 @@ const createReply = async (req, res, next) => {
       emailNotification = { sent: false, skipped: false, error: emailErr.message };
     }
 
-    await reply.populate('responder', 'name role avatar');
-    await thought.populate('user', 'name email role avatar');
-    await thought.populate('assignedConsultant', 'name role avatar');
+    await Promise.all([
+      reply.populate('responder', 'name role avatar'),
+      thought.populate([
+        { path: 'user', select: 'name email role avatar' },
+        { path: 'assignedConsultant', select: 'name role avatar' },
+      ]),
+    ]);
 
     return sendResponse(res, 201, 'Reply submitted and thought marked as answered.', {
       reply,

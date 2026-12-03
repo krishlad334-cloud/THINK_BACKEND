@@ -4,10 +4,9 @@ const { AppError } = require('./errorHandler');
 
 const extractBearerToken = (req) => {
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.split(' ')[1];
-  }
-  return null;
+  if (typeof authHeader !== 'string') return null;
+  const match = authHeader.trim().match(/^Bearer\s+(\S+)$/i);
+  return match ? match[1] : null;
 };
 
 const protect = async (req, _res, next) => {

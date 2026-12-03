@@ -36,15 +36,11 @@ const toggleSaveJob = async (req, res, next) => {
 
     const currentSaved = Array.isArray(req.user.savedJobIds) ? req.user.savedJobIds : [];
     const exists = currentSaved.includes(jobId);
-    const nextSaved = exists
-      ? currentSaved.filter((id) => id !== jobId)
-      : [...currentSaved, jobId];
+    const updateOp = exists
+      ? { $pull: { savedJobIds: jobId } }
+      : { $addToSet: { savedJobIds: jobId } };
 
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user._id,
-      { $set: { savedJobIds: nextSaved } },
-      { new: true }
-    );
+    const updatedUser = await User.findByIdAndUpdate(req.user._id, updateOp, { new: true });
 
     return sendResponse(res, 200, exists ? 'Job removed from saved items.' : 'Job saved.', {
       jobId,
@@ -68,6 +64,12 @@ const applyToJob = async (req, res, next) => {
       return next(new AppError('You have already applied to this position.', 409));
     }
 
+    const fullName = String(req.body.fullName || req.user.name || '').trim();
+    const email = String(req.body.email || req.user.email || '').trim().toLowerCase();
+    if (!fullName || !email) {
+      return next(new AppError('Full name and email are required to apply.', 400));
+    }
+
     const parsedSubmittedAt = req.body.submittedAt ? new Date(req.body.submittedAt) : new Date();
     const submittedAt = Number.isNaN(parsedSubmittedAt.getTime()) ? new Date() : parsedSubmittedAt;
 
@@ -76,8 +78,8 @@ const applyToJob = async (req, res, next) => {
       jobId,
       jobTitle: String(req.body.jobTitle || '').trim(),
       company: String(req.body.company || '').trim(),
-      fullName: String(req.body.fullName || req.user.name || '').trim(),
-      email: String(req.body.email || req.user.email || '').trim().toLowerCase(),
+      fullName,
+      email,
       phone: String(req.body.phone || '').trim(),
       city: String(req.body.city || '').trim(),
       resumeLabel: String(req.body.resumeLabel || 'OverThink Verified Profile').trim(),
@@ -96,6 +98,9 @@ const applyToJob = async (req, res, next) => {
       applicantsCount: totalApplicants,
     });
   } catch (err) {
+    if (err.code === 11000) {
+      return next(new AppError('You have already applied to this position.', 409));
+    }
     return next(err);
   }
 };

@@ -20,16 +20,23 @@ const formatSizeLabel = (bytes) => {
 const createUpload = async (req, res, next) => {
   try {
     const rawName = String(req.body.name || 'attachment').trim().slice(0, 255);
-    const mimeType = String(req.body.mimeType || 'application/octet-stream').trim().slice(0, 120);
     const rawData = typeof req.body.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
 
     if (!rawData) {
       return next(new AppError('File content is required.', 400));
     }
 
-    const base64Body = rawData.includes(';base64,')
-      ? rawData.split(';base64,')[1]
-      : rawData;
+    const dataUrlMatch = rawData.match(/^data:([^;]+);base64,(.*)$/is);
+    const inferredMime = dataUrlMatch ? dataUrlMatch[1].trim() : '';
+    const mimeType = String(req.body.mimeType || inferredMime || 'application/octet-stream')
+      .trim()
+      .slice(0, 120);
+
+    const base64Body = dataUrlMatch
+      ? dataUrlMatch[2]
+      : rawData.includes(';base64,')
+        ? rawData.split(';base64,')[1]
+        : rawData;
 
     const compactBase64 = base64Body.replace(/\s+/g, '');
     if (!compactBase64 || !/^[A-Za-z0-9+/=]+$/.test(compactBase64)) {

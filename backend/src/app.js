@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -41,7 +39,11 @@ const parseAllowedOrigins = () => {
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
-  return [...new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured])];
+  const renderExternalUrl = String(process.env.RENDER_EXTERNAL_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+
+  return [...new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured, ...(renderExternalUrl ? [renderExternalUrl] : [])])];
 };
 
 const isOriginAllowed = (origin) => {
@@ -105,6 +107,8 @@ const apiHealthHandler = (_req, res) => {
   return sendResponse(res, 200, 'OverThink API is running.', {
     status: 'ok',
     database: dbStatusMap[dbReadyState] || 'unknown',
+    dbReady: dbReadyState === 1,
+    dbName: dbReadyState === 1 ? mongoose.connection.name : null,
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
@@ -156,21 +160,13 @@ app.use('/api', notFoundHandler);
 // Allow direct asset URLs like /uploads/<id> in addition to /api/uploads/<id>
 app.get('/uploads/:id', apiLimiter, requireDatabaseReady, mongoIdParamRule('id'), getUploadById);
 
-const frontendDir = path.resolve(__dirname, '../../frontend');
-if (fs.existsSync(frontendDir)) {
-  app.use(express.static(frontendDir));
-  app.get(['/admin', '/admin/'], (_req, res) => {
-    res.sendFile(path.join(frontendDir, 'admin.html'));
+app.get('/', (_req, res) => {
+  return sendResponse(res, 200, 'OverThink API is running.', {
+    status: 'ok',
+    health: '/health',
+    apiHealth: '/api/health',
   });
-} else {
-  app.get('/', (_req, res) => {
-    return sendResponse(res, 200, 'OverThink API is running.', {
-      status: 'ok',
-      health: '/health',
-      apiHealth: '/api/health',
-    });
-  });
-}
+});
 
 app.get('/favicon.ico', (_req, res) => res.status(204).end());
 

@@ -17,6 +17,16 @@ const errorHandler = (err, _req, res, _next) => {
   let message = err.message || 'Internal server error';
   let data = err.data || null;
 
+  if (err.type === 'entity.parse.failed') {
+    statusCode = 400;
+    message = 'Invalid JSON payload.';
+  }
+
+  if (err.type === 'entity.too.large') {
+    statusCode = 413;
+    message = 'Request payload exceeds the maximum allowed size.';
+  }
+
   if (err.name === 'CastError') {
     statusCode = 400;
     message = `Invalid ${err.path}: ${err.value}`;
@@ -24,8 +34,14 @@ const errorHandler = (err, _req, res, _next) => {
 
   if (err.code === 11000) {
     statusCode = 409;
-    const field = Object.keys(err.keyValue || {})[0] || 'field';
+    const fields = Object.keys(err.keyValue || err.keyPattern || {});
+    const field = fields[0] || 'field';
     message = `A record with that ${field} already exists.`;
+  }
+
+  if (err.code === 13297) {
+    statusCode = 500;
+    message = 'Database configuration error: existing database name casing mismatch.';
   }
 
   if (err.name === 'ValidationError') {
@@ -48,7 +64,7 @@ const errorHandler = (err, _req, res, _next) => {
     message = 'Your authentication token has expired. Please log in again.';
   }
 
-  if (message.startsWith('CORS policy:')) {
+  if (typeof message === 'string' && message.startsWith('CORS policy:')) {
     statusCode = 403;
   }
 

@@ -229,20 +229,25 @@ const sendThoughtAnsweredEmail = async ({
   responderName,
   thoughtId,
 }) => {
-  const preview = thoughtMessage.length > 140 ? `${thoughtMessage.slice(0, 140)}...` : thoughtMessage;
+  const safeName = String(name || 'there');
+  const safeThoughtMessage = String(thoughtMessage || '');
+  const safeReplyMessage = String(replyMessage || '');
+  const safeResponderName = String(responderName || 'OverThink Team');
+  const preview =
+    safeThoughtMessage.length > 140 ? `${safeThoughtMessage.slice(0, 140)}...` : safeThoughtMessage;
 
   return sendEmail({
     to,
     subject: 'Your OverThink has a new solution!',
     context: `thought ${thoughtId}`,
     text: [
-      `Hi ${name},`,
+      `Hi ${safeName},`,
       '',
-      `Good news! ${responderName} has answered your OverThink:`,
+      `Good news! ${safeResponderName} has answered your OverThink:`,
       `"${preview}"`,
       '',
       'Solution:',
-      replyMessage,
+      safeReplyMessage,
       '',
       `Reference ID: ${thoughtId}`,
       '— OverThink Team',
@@ -250,13 +255,13 @@ const sendThoughtAnsweredEmail = async ({
     html: `
       <div style="font-family: Inter, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background: #0A0816; color: #F5F3FF; border-radius: 16px;">
         <h2 style="margin: 0 0 12px; color: #5EEAD4;">Your OverThink Has Been Answered</h2>
-        <p style="margin: 0 0 16px; color: #CBD5E1;">Hi ${escapeHtml(name)},</p>
-        <p style="margin: 0 0 12px; color: #E2E8F0;"><strong>${escapeHtml(responderName)}</strong> shared a solution for your thought:</p>
+        <p style="margin: 0 0 16px; color: #CBD5E1;">Hi ${escapeHtml(safeName)},</p>
+        <p style="margin: 0 0 12px; color: #E2E8F0;"><strong>${escapeHtml(safeResponderName)}</strong> shared a solution for your thought:</p>
         <blockquote style="margin: 0 0 16px; padding: 12px 16px; border-left: 3px solid #A855F7; background: #15122B; color: #A9A4C8;">
           ${escapeHtml(preview)}
         </blockquote>
         <div style="padding: 16px; background: #15122B; border: 1px solid #4C4585; border-radius: 12px; color: #F5F3FF; white-space: pre-wrap;">
-          ${escapeHtml(replyMessage)}
+          ${escapeHtml(safeReplyMessage)}
         </div>
         <p style="margin: 20px 0 0; font-size: 12px; color: #94A3B8;">Reference ID: ${escapeHtml(String(thoughtId))}</p>
       </div>

@@ -4,9 +4,46 @@ const Notification = require('../models/Notification');
 const User = require('../models/User');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
-const { sanitizeTags, sanitizeAttachments } = require('../utils/sanitize');
+const { sanitizeStringArray, sanitizeTags, sanitizeAttachments } = require('../utils/sanitize');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const buildThoughtPopulateSpec = ({ includeConsultantEmail = false } = {}) => [
+  { path: 'user', select: 'name email role avatar' },
+  {
+    path: 'assignedConsultant',
+    select: includeConsultantEmail ? 'name email role avatar' : 'name role avatar',
+  },
+  {
+    path: 'replies',
+    options: { sort: { createdAt: 1 } },
+    populate: { path: 'responder', select: 'name role avatar' },
+  },
+];
+
+const THOUGHT_POPULATE_SPEC = buildThoughtPopulateSpec();
+
+const fetchPaginatedThoughts = async (filter, { page, limit, includeConsultantEmail = false }) => {
+  const skip = (page - 1) * limit;
+  const [thoughts, total] = await Promise.all([
+    Thought.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate(buildThoughtPopulateSpec({ includeConsultantEmail })),
+    Thought.countDocuments(filter),
+  ]);
+
+  return {
+    thoughts,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+};
 
 const isPrivilegedOrOwner = (reqUser, thought) => {
   if (!reqUser) return false;
@@ -47,8 +84,10 @@ const createThought = async (req, res, next) => {
       thought: thought._id,
     }).catch((err) => console.warn('[Notification Error]', err.message));
 
-    await thought.populate('user', 'name email role avatar');
-    await thought.populate('assignedConsultant', 'name role avatar');
+    await thought.populate([
+      { path: 'user', select: 'name email role avatar' },
+      { path: 'assignedConsultant', select: 'name role avatar' },
+    ]);
 
     return sendResponse(
       res,
@@ -65,7 +104,6 @@ const getThoughts = async (req, res, next) => {
   try {
     const page = Number(req.query.page) || 1;
     const limit = Number(req.query.limit) || 10;
-    const skip = (page - 1) * limit;
 
     const filter = {};
     if (req.query.status) filter.status = req.query.status;
@@ -82,30 +120,13 @@ const getThoughts = async (req, res, next) => {
       ];
     }
 
-    const [thoughts, total] = await Promise.all([
-      Thought.find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .populate('user', 'name email role avatar')
-        .populate('assignedConsultant', 'name email role avatar')
-        .populate({
-          path: 'replies',
-          options: { sort: { createdAt: 1 } },
-          populate: { path: 'responder', select: 'name role avatar' },
-        }),
-      Thought.countDocuments(filter),
-    ]);
-
-    return sendResponse(res, 200, 'Thoughts fetched successfully.', {
-      thoughts,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit) || 1,
-      },
+    const result = await fetchPaginatedThoughts(filter, {
+      page,
+      limit,
+      includeConsultantEmail: true,
     });
+
+    return sendResponse(res, 200, 'Thoughts fetched successfully.', result);
   } catch (err) {
     return next(err);
   }
@@ -115,7 +136,6 @@ const getMyThoughts = async (req, res, next) => {
   try {
     const page = Number(req.query.page) || 1;
     const limit = Number(req.query.limit) || 20;
-    const skip = (page - 1) * limit;
 
     const filter = {
       $or: [{ user: req.user._id }, { email: req.user.email.toLowerCase() }],
@@ -124,30 +144,9 @@ const getMyThoughts = async (req, res, next) => {
     if (req.query.status) filter.status = req.query.status;
     if (req.query.category) filter.category = req.query.category;
 
-    const [thoughts, total] = await Promise.all([
-      Thought.find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .populate('user', 'name email role avatar')
-        .populate('assignedConsultant', 'name role avatar')
-        .populate({
-          path: 'replies',
-          options: { sort: { createdAt: 1 } },
-          populate: { path: 'responder', select: 'name role avatar' },
-        }),
-      Thought.countDocuments(filter),
-    ]);
+    const result = await fetchPaginatedThoughts(filter, { page, limit });
 
-    return sendResponse(res, 200, 'Your thoughts fetched successfully.', {
-      thoughts,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit) || 1,
-      },
-    });
+    return sendResponse(res, 200, 'Your thoughts fetched successfully.', result);
   } catch (err) {
     return next(err);
   }
@@ -191,13 +190,7 @@ const acceptThought = async (req, res, next) => {
     const existingConv = await Conversation.findOne({ thought: thought._id });
     if (existingConv) {
       if (existingConv.consultant.equals(req.user._id) || req.user.role === 'admin') {
-        await thought.populate('user', 'name email role avatar');
-        await thought.populate('assignedConsultant', 'name role avatar');
-        await thought.populate({
-          path: 'replies',
-          options: { sort: { createdAt: 1 } },
-          populate: { path: 'responder', select: 'name role avatar' },
-        });
+        await thought.populate(THOUGHT_POPULATE_SPEC);
         return sendResponse(res, 200, 'You already accepted this OverThink.', {
           thought,
           conversation: existingConv,
@@ -219,36 +212,53 @@ const acceptThought = async (req, res, next) => {
         },
       },
       { new: true }
-    ).populate('user', 'name avatar');
+    ).populate('user', 'name email role avatar');
 
     if (!claimedThought) {
       return next(new AppError('This OverThink has already been claimed by another consultant.', 409));
     }
 
-    const conversation = await Conversation.create({
-      thought: claimedThought._id,
-      client: claimedThought.user ? claimedThought.user._id : null,
-      clientName: claimedThought.name,
-      clientAvatar: claimedThought.user?.avatar || '',
-      consultant: req.user._id,
-      consultantName: req.user.name,
-      consultantAvatar: req.user.avatar || '',
-      status: 'accepted',
-      messages: [
-        {
-          sender: claimedThought.user ? claimedThought.user._id : null,
-          senderName: claimedThought.name,
-          senderAvatar: claimedThought.user?.avatar || '',
-          senderRole: 'client',
-          isProblemPost: true,
-          problemTitle: claimedThought.title || claimedThought.message.slice(0, 80),
-          problemDescription: claimedThought.description || claimedThought.message,
-          text: claimedThought.message,
-          attachments: claimedThought.attachments || [],
-          isRead: true,
-        },
-      ],
-    });
+    let conversation;
+    try {
+      conversation = await Conversation.create({
+        thought: claimedThought._id,
+        client: claimedThought.user ? claimedThought.user._id : null,
+        clientName: claimedThought.name,
+        clientAvatar: claimedThought.user?.avatar || '',
+        consultant: req.user._id,
+        consultantName: req.user.name,
+        consultantAvatar: req.user.avatar || '',
+        status: 'accepted',
+        messages: [
+          {
+            sender: claimedThought.user ? claimedThought.user._id : null,
+            senderName: claimedThought.name,
+            senderAvatar: claimedThought.user?.avatar || '',
+            senderRole: 'client',
+            isProblemPost: true,
+            problemTitle: claimedThought.title || claimedThought.message.slice(0, 80),
+            problemDescription: claimedThought.description || claimedThought.message,
+            text: claimedThought.message,
+            attachments: claimedThought.attachments || [],
+            isRead: true,
+          },
+        ],
+      });
+    } catch (convErr) {
+      if (convErr.code === 11000) {
+        const raceConv = await Conversation.findOne({ thought: claimedThought._id });
+        if (raceConv && (raceConv.consultant.equals(req.user._id) || req.user.role === 'admin')) {
+          await claimedThought.populate(THOUGHT_POPULATE_SPEC);
+          return sendResponse(res, 200, 'You already accepted this OverThink.', {
+            thought: claimedThought,
+            conversation: raceConv,
+            alreadyAccepted: true,
+          });
+        }
+        return next(new AppError('This OverThink has already been accepted by another consultant.', 409));
+      }
+      throw convErr;
+    }
 
     if (claimedThought.user) {
       Notification.create({
@@ -262,7 +272,6 @@ const acceptThought = async (req, res, next) => {
       }).catch((err) => console.warn('[Notification Error]', err.message));
     }
 
-    await claimedThought.populate('user', 'name email role avatar');
     await claimedThought.populate('assignedConsultant', 'name role avatar');
 
     return sendResponse(res, 201, 'OverThink accepted and consultation room created.', {
@@ -288,10 +297,7 @@ const updateThoughtStatus = async (req, res, next) => {
     if (solution !== undefined) thought.solution = solution;
     if (aiResponse !== undefined) thought.aiResponse = String(aiResponse || '').trim();
     if (Array.isArray(aiDiagnosticPlan)) {
-      thought.aiDiagnosticPlan = aiDiagnosticPlan
-        .map((step) => String(step || '').trim().slice(0, 500))
-        .filter(Boolean)
-        .slice(0, 25);
+      thought.aiDiagnosticPlan = sanitizeStringArray(aiDiagnosticPlan, 25, 500);
     }
 
     if (['accepted', 'in_progress', 'answered', 'resolved'].includes(status) && !thought.assignedConsultant) {
@@ -302,13 +308,7 @@ const updateThoughtStatus = async (req, res, next) => {
 
     await Conversation.updateOne({ thought: thought._id }, { $set: { status } });
 
-    await thought.populate('user', 'name email role avatar');
-    await thought.populate('assignedConsultant', 'name role avatar');
-    await thought.populate({
-      path: 'replies',
-      options: { sort: { createdAt: 1 } },
-      populate: { path: 'responder', select: 'name role avatar' },
-    });
+    await thought.populate(THOUGHT_POPULATE_SPEC);
 
     return sendResponse(res, 200, `Thought status updated to ${status}.`, {
       thought,
@@ -318,55 +318,50 @@ const updateThoughtStatus = async (req, res, next) => {
   }
 };
 
-const toggleSaveThought = async (req, res, next) => {
+const toggleUserThoughtList = async (req, res, next, { field, flagKey, addedMessage, removedMessage }) => {
   try {
     const thoughtId = String(req.params.id || '').trim();
-    const currentSaved = Array.isArray(req.user.savedThoughts) ? req.user.savedThoughts : [];
-    const exists = currentSaved.includes(thoughtId);
-    const nextSaved = exists
-      ? currentSaved.filter((id) => id !== thoughtId)
-      : [...currentSaved, thoughtId];
+    const currentList = Array.isArray(req.user[field]) ? req.user[field] : [];
+    const exists = currentList.includes(thoughtId);
 
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user._id,
-      { $set: { savedThoughts: nextSaved } },
-      { new: true }
-    );
+    if (!exists) {
+      const thoughtExists = await Thought.exists({ _id: thoughtId });
+      if (!thoughtExists) {
+        return next(new AppError('Thought not found.', 404));
+      }
+    }
 
-    return sendResponse(res, 200, exists ? 'Bookmark removed.' : 'Thought bookmarked.', {
+    const updateOp = exists
+      ? { $pull: { [field]: thoughtId } }
+      : { $addToSet: { [field]: thoughtId } };
+
+    const updatedUser = await User.findByIdAndUpdate(req.user._id, updateOp, { new: true });
+
+    return sendResponse(res, 200, exists ? removedMessage : addedMessage, {
       thoughtId,
-      isSaved: !exists,
-      savedThoughts: updatedUser.savedThoughts,
+      [flagKey]: !exists,
+      [field]: updatedUser[field],
     });
   } catch (err) {
     return next(err);
   }
 };
 
-const toggleMuteThought = async (req, res, next) => {
-  try {
-    const thoughtId = String(req.params.id || '').trim();
-    const currentMuted = Array.isArray(req.user.mutedThoughtIds) ? req.user.mutedThoughtIds : [];
-    const exists = currentMuted.includes(thoughtId);
-    const nextMuted = exists
-      ? currentMuted.filter((id) => id !== thoughtId)
-      : [...currentMuted, thoughtId];
+const toggleSaveThought = (req, res, next) =>
+  toggleUserThoughtList(req, res, next, {
+    field: 'savedThoughts',
+    flagKey: 'isSaved',
+    addedMessage: 'Thought bookmarked.',
+    removedMessage: 'Bookmark removed.',
+  });
 
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user._id,
-      { $set: { mutedThoughtIds: nextMuted } },
-      { new: true }
-    );
-
-    return sendResponse(res, 200, exists ? 'Thought unmuted.' : 'Thought muted.', {
-      thoughtId,
-      isMuted: !exists,
-      mutedThoughtIds: updatedUser.mutedThoughtIds,
-    });
-  } catch (err) {
-    return next(err);
-  }
-};
+const toggleMuteThought = (req, res, next) =>
+  toggleUserThoughtList(req, res, next, {
+    field: 'mutedThoughtIds',
+    flagKey: 'isMuted',
+    addedMessage: 'Thought muted.',
+    removedMessage: 'Thought unmuted.',
+  });
 
 module.exports = {
   createThought,

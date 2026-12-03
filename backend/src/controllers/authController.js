@@ -4,19 +4,12 @@ const Conversation = require('../models/Conversation');
 const Thought = require('../models/Thought');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
+const { sanitizeStringArray } = require('../utils/sanitize');
 
 const signToken = (userId) => {
   return jwt.sign({ id: userId }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
   });
-};
-
-const sanitizeStringArray = (arr, maxItems = 40, maxLen = 120) => {
-  if (!Array.isArray(arr)) return [];
-  return arr
-    .map((item) => String(item || '').trim().slice(0, maxLen))
-    .filter(Boolean)
-    .slice(0, maxItems);
 };
 
 const sanitizeServices = (arr, fallbackPrice = 150) => {
@@ -192,14 +185,23 @@ const register = async (req, res, next) => {
 const login = async (req, res, next) => {
   try {
     const { password } = req.body;
-    const rawIdentifier = String(req.body.identifier || req.body.email || req.body.mobile || '').trim();
+    const rawIdentifier = String(req.body.identifier || '').trim();
+    const rawEmail = String(req.body.email || '').trim();
+    const rawMobile = String(req.body.mobile || '').trim();
 
     let query;
-    if (rawIdentifier.includes('@')) {
-      query = { email: rawIdentifier.toLowerCase() };
+    if (rawIdentifier) {
+      if (rawIdentifier.includes('@')) {
+        query = { email: rawIdentifier.toLowerCase() };
+      } else {
+        const digits = rawIdentifier.replace(/\D/g, '');
+        query = digits ? { mobile: digits } : { email: rawIdentifier.toLowerCase() };
+      }
+    } else if (rawEmail) {
+      query = { email: rawEmail.toLowerCase() };
     } else {
-      const digits = rawIdentifier.replace(/\D/g, '');
-      query = digits ? { mobile: digits } : { email: rawIdentifier.toLowerCase() };
+      const digits = rawMobile.replace(/\D/g, '');
+      query = digits ? { mobile: digits } : { email: rawMobile.toLowerCase() };
     }
 
     const user = await User.findOne(query).select('+password');
@@ -339,15 +341,20 @@ const updateMe = async (req, res, next) => {
     if (req.body.portfolio !== undefined) {
       setUpdates.portfolio = sanitizePortfolio(req.body.portfolio);
     }
-    if (req.body.preferences !== undefined && typeof req.body.preferences === 'object') {
+    if (
+      req.body.preferences &&
+      typeof req.body.preferences === 'object' &&
+      !Array.isArray(req.body.preferences)
+    ) {
       const currentPrefs = req.user.preferences || {};
       setUpdates.preferences = {
-        inPlatformMasking:
-          req.body.preferences.inPlatformMasking ?? currentPrefs.inPlatformMasking ?? true,
-        timerAlerts:
-          req.body.preferences.timerAlerts ?? currentPrefs.timerAlerts ?? true,
-        emailNotifications:
-          req.body.preferences.emailNotifications ?? currentPrefs.emailNotifications ?? true,
+        inPlatformMasking: Boolean(
+          req.body.preferences.inPlatformMasking ?? currentPrefs.inPlatformMasking ?? true
+        ),
+        timerAlerts: Boolean(req.body.preferences.timerAlerts ?? currentPrefs.timerAlerts ?? true),
+        emailNotifications: Boolean(
+          req.body.preferences.emailNotifications ?? currentPrefs.emailNotifications ?? true
+        ),
       };
     }
 
@@ -367,13 +374,13 @@ const updateMe = async (req, res, next) => {
       setUpdates.resumeProfile = req.body.resumeProfile || null;
     }
     if (req.body.savedThoughts !== undefined) {
-      setUpdates.savedThoughts = sanitizeStringArray(req.body.savedThoughts, 500, 80);
+      setUpdates.savedThoughts = sanitizeStringArray(req.body.savedThoughts, 500, 80, { unique: true });
     }
     if (req.body.savedJobIds !== undefined) {
-      setUpdates.savedJobIds = sanitizeStringArray(req.body.savedJobIds, 500, 80);
+      setUpdates.savedJobIds = sanitizeStringArray(req.body.savedJobIds, 500, 80, { unique: true });
     }
     if (req.body.mutedThoughtIds !== undefined) {
-      setUpdates.mutedThoughtIds = sanitizeStringArray(req.body.mutedThoughtIds, 500, 80);
+      setUpdates.mutedThoughtIds = sanitizeStringArray(req.body.mutedThoughtIds, 500, 80, { unique: true });
     }
 
     const updateQuery = {};
@@ -416,7 +423,12 @@ const updateMe = async (req, res, next) => {
         if (setUpdates.email !== undefined) thoughtPatch.email = updatedUser.email;
         syncTasks.push(Thought.updateMany({ user: updatedUser._id }, { $set: thoughtPatch }));
       }
-      await Promise.allSettled(syncTasks);
+      const syncResults = await Promise.allSettled(syncTasks);
+      syncResults.forEach((result) => {
+        if (result.status === 'rejected') {
+          console.warn('[Profile Sync Warning]', result.reason?.message || result.reason);
+        }
+      });
     }
 
     return sendResponse(res, 200, 'Profile updated successfully.', {

@@ -53,12 +53,18 @@ const sendMessage = async (req, res, next) => {
       isRead: false,
     };
 
-    conversation.messages.push(newMessage);
-    await conversation.save();
+    const updatedConversation = await Conversation.findByIdAndUpdate(
+      conversation._id,
+      { $push: { messages: newMessage } },
+      { new: true, runValidators: true }
+    );
 
-    const savedMsg = conversation.messages[conversation.messages.length - 1];
-    const isSenderClient = conversation.client && conversation.client.equals(req.user._id);
-    const recipientId = isSenderClient ? conversation.consultant : conversation.client;
+    const savedMsg = updatedConversation.messages[updatedConversation.messages.length - 1];
+    const isSenderClient =
+      updatedConversation.client && updatedConversation.client.equals(req.user._id);
+    const recipientId = isSenderClient
+      ? updatedConversation.consultant
+      : updatedConversation.client;
     const recipientRole = isSenderClient ? 'consultant' : 'client';
 
     if (recipientId) {
@@ -68,14 +74,14 @@ const sendMessage = async (req, res, next) => {
         title: `New Message from ${req.user.name}`,
         message: newMessage.text ? newMessage.text.slice(0, 80) : 'Sent an attachment',
         type: 'new_message',
-        thought: conversation.thought,
-        conversation: conversation._id,
+        thought: updatedConversation.thought,
+        conversation: updatedConversation._id,
       }).catch((err) => console.warn('[Notification Error]', err.message));
     }
 
     return sendResponse(res, 201, 'Message sent.', {
       message: savedMsg,
-      conversation,
+      conversation: updatedConversation,
     });
   } catch (err) {
     return next(err);
@@ -93,20 +99,27 @@ const markConversationRead = async (req, res, next) => {
       return next(new AppError('You do not have permission to update this conversation.', 403));
     }
 
-    let updatedCount = 0;
-    conversation.messages.forEach((msg) => {
-      if (msg.sender && !msg.sender.equals(req.user._id) && !msg.isRead) {
-        msg.isRead = true;
-        updatedCount += 1;
-      }
-    });
+    const unreadCount = conversation.messages.filter(
+      (msg) => msg.sender && !msg.sender.equals(req.user._id) && !msg.isRead
+    ).length;
 
-    if (updatedCount > 0) {
-      await conversation.save();
+    if (unreadCount > 0) {
+      await Conversation.updateOne(
+        { _id: conversation._id },
+        { $set: { 'messages.$[m].isRead': true } },
+        {
+          arrayFilters: [
+            {
+              'm.sender': { $type: 'objectId', $ne: req.user._id },
+              'm.isRead': false,
+            },
+          ],
+        }
+      );
     }
 
     return sendResponse(res, 200, 'Conversation marked as read.', {
-      updatedCount,
+      updatedCount: unreadCount,
     });
   } catch (err) {
     return next(err);
@@ -137,8 +150,10 @@ const deleteMessage = async (req, res, next) => {
       return next(new AppError('You can only delete your own messages.', 403));
     }
 
-    msg.deleteOne();
-    await conversation.save();
+    await Conversation.updateOne(
+      { _id: conversation._id },
+      { $pull: { messages: { _id: msg._id } } }
+    );
 
     return sendResponse(res, 200, 'Message deleted.', {
       deletedMessageId: req.params.messageId,

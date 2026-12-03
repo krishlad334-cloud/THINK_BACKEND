@@ -1,6 +1,6 @@
 # THINK_BACKEND (OverThink)
 
-Backend API (`backend/`) and static frontend (`frontend/`) for **OverThink** — connecting thinkers with human consultants and AI guidance within 24 hours.
+Backend API (`backend/`) for **OverThink** — connecting thinkers with human consultants and AI guidance within 24 hours.
 
 Live React/Vite frontend: `https://thinkhere.vercel.app/`
 
@@ -9,7 +9,6 @@ Live React/Vite frontend: `https://thinkhere.vercel.app/`
 ## Repository Layout
 
 - `backend/` — Node.js (>=20) + Express + Mongoose REST API (`src/server.js`)
-- `frontend/` — Static HTML/CSS/JS client (`index.html`, `admin.html`, `js/api.js`)
 - `backend/docs/react-api-adapter.js` — Drop-in Vite/React API client (`VITE_API_URL`)
 - `render.yaml` — Render Web Service Blueprint (`rootDir: backend`)
 - `DEPLOY.md` — Condensed deployment reference
@@ -63,7 +62,6 @@ Set these **Environment Variables** in Render:
 1. In your Vercel project for `https://thinkhere.vercel.app/`, open **Settings -> Environment Variables** and set:
    - `VITE_API_URL` = `https://overthink-backend.onrender.com/api`
 2. Go to **Deployments -> ... -> Redeploy** so Vite rebuilds with the new environment variable.
-3. If serving `frontend/` statically, `PRODUCTION_API_URL` in `frontend/js/api.js` is set to `https://overthink-backend.onrender.com/api`.
 
 ### 4. Keep-Alive (Preventing Render Free-Tier Sleep)
 - **UptimeRobot (Free)**: Add an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) targeting `https://overthink-backend.onrender.com/health` every **5 minutes** (`GET`, expects `200 OK`). `/health` is lightweight (no DB query) and exempt from `/api` rate limits.

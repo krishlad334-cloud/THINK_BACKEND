@@ -31,14 +31,6 @@ THINK_BACKEND/
 │   ├── .gitignore
 │   ├── package.json
 │   └── README.md
-└── frontend/
-    ├── css/styles.css
-    ├── js/
-    │   ├── api.js                    # Single API_BASE_URL + cold-start wake-up retry
-    │   ├── app.js                    # Landing/thought/auth/tracking/newsletter wiring
-    │   └── admin.js                  # Consultant/Admin queue & reply wiring
-    ├── index.html
-    └── admin.html
 ```
 
 ---
@@ -51,7 +43,8 @@ Copy `backend/.env.example` to `backend/.env` for local development.
 | --- | --- | --- |
 | `NODE_ENV` | Runtime environment (`development` \| `production`) | `production` |
 | `PORT` | Port the Express server listens on (Render injects automatically) | `5000` |
-| `MONGO_URI` | MongoDB Atlas or local MongoDB connection URI (**required**) | `mongodb+srv://...` |
+| `MONGO_URI` | MongoDB Atlas or local MongoDB connection URI (**required**) | `mongodb+srv://...` (or `mongodb://127.0.0.1:27017/overthink` locally) |
+| `LOCAL_MONGO_URI` | Optional development-only local MongoDB fallback if a remote `MONGO_URI` is unreachable locally (ignored in production/Render) | `mongodb://127.0.0.1:27017/overthink` |
 | `JWT_SECRET` | Secret key used to sign/verify JWT tokens (**required**) | 64+ char random string |
 | `JWT_EXPIRES_IN` | JWT token lifetime | `7d` |
 | `CLIENT_URL` | Comma-separated exact CORS origins (also allows `https://thinkhere-*.vercel.app` previews) | `https://thinkhere.vercel.app` |
@@ -70,8 +63,6 @@ Copy `backend/.env.example` to `backend/.env` for local development.
 
 ## Setup & Run Locally
 
-### 1. Start the Backend
-
 > Note: On Windows PowerShell where execution policy blocks `npm.ps1`, use `npm.cmd`.
 
 ```bash
@@ -81,14 +72,6 @@ npm.cmd run dev
 ```
 
 The API binds to `0.0.0.0:5000` and connects to MongoDB (`MONGO_URI`) with automatic startup retries.
-
-### 2. Serve the Static Frontend (`frontend/`)
-
-Open `frontend/` using any static server on port `5500` (and include `http://localhost:5500` or `http://127.0.0.1:5500` in `CLIENT_URL` inside `backend/.env`):
-
-```bash
-npx.cmd serve -l 5500 frontend
-```
 
 ---
 
@@ -157,8 +140,6 @@ You can deploy automatically using the root `render.yaml` Blueprint or manually:
   1. Go to **Vercel Dashboard -> Project Settings -> Environment Variables**.
   2. Set `VITE_API_URL` = `https://overthink-backend.onrender.com/api`.
   3. Save and open **Deployments -> ... -> Redeploy** (required so Vite bakes the updated `VITE_API_URL` into the production build).
-- **Static fallback frontend (`frontend/`)**:
-  - `PRODUCTION_API_URL` at the top of `frontend/js/api.js` is set to `https://overthink-backend.onrender.com/api`.
 
 ### 4. Keep the Backend Awake
 Render Free Web Services spin down after **15 minutes** of inactivity (causing ~30–60s cold starts):

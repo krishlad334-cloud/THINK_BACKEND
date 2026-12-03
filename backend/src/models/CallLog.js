@@ -26,6 +26,7 @@ const callLogSchema = new mongoose.Schema(
     participantAvatar: {
       type: String,
       trim: true,
+      maxlength: [1000000, 'Participant avatar payload is too large'],
       default: '',
     },
     callType: {

@@ -14,13 +14,19 @@ const HOST = '0.0.0.0';
 const DB_MAX_RETRIES = 5;
 const DB_RETRY_DELAY_MS = 5000;
 
+const rawMongoUri = connectDB.getRawMongoUri();
 const mongoUri = connectDB.getMongoUri();
 if (!mongoUri) {
   console.error('FATAL: MONGO_URI (or MONGODB_URI) is not set in environment variables. Set MONGO_URI before starting the server.');
   process.exit(1);
 }
 
-if (/<username>|<password>|<cluster-host>/i.test(mongoUri)) {
+if (!/^mongodb(?:\+srv)?:\/\//i.test(mongoUri)) {
+  console.error('FATAL: MONGO_URI must start with "mongodb://" or "mongodb+srv://". Check your environment configuration.');
+  process.exit(1);
+}
+
+if (/<username>|<password>|<cluster-host>|%3Cusername%3E|%3Cpassword%3E|%3Ccluster-host%3E/i.test(rawMongoUri)) {
   console.error('FATAL: MONGO_URI still contains placeholder text (<username>, <password>, or <cluster-host>). Replace placeholders and URL-encode special characters like @ -> %40.');
   process.exit(1);
 }
