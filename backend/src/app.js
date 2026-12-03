@@ -2,7 +2,6 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
-const mongoose = require('mongoose');
 
 const authRoutes = require('./routes/authRoutes');
 const thoughtRoutes = require('./routes/thoughtRoutes');
@@ -15,7 +14,7 @@ const jobRoutes = require('./routes/jobRoutes');
 const callRoutes = require('./routes/callRoutes');
 const { getUploadById } = require('./controllers/uploadController');
 const { apiLimiter } = require('./middleware/rateLimiters');
-const { mongoIdParamRule } = require('./middleware/validate');
+const { idParamRule } = require('./middleware/validate');
 const { AppError, notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const { sendResponse } = require('./utils/response');
 
@@ -96,19 +95,9 @@ const lightweightHealthHandler = (_req, res) => {
 };
 
 const apiHealthHandler = (_req, res) => {
-  const dbReadyState = mongoose.connection.readyState;
-  const dbStatusMap = {
-    0: 'disconnected',
-    1: 'connected',
-    2: 'connecting',
-    3: 'disconnecting',
-  };
-
   return sendResponse(res, 200, 'OverThink API is running.', {
     status: 'ok',
-    database: dbStatusMap[dbReadyState] || 'unknown',
-    dbReady: dbReadyState === 1,
-    dbName: dbReadyState === 1 ? mongoose.connection.name : null,
+    database: 'not_configured',
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
@@ -131,20 +120,7 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.get('/health', lightweightHealthHandler);
 app.get('/api/health', apiHealthHandler);
 
-const requireDatabaseReady = (_req, _res, next) => {
-  if (mongoose.connection.readyState !== 1) {
-    return next(
-      new AppError(
-        'Database is connecting or unavailable. Please try again in a few seconds.',
-        503
-      )
-    );
-  }
-  return next();
-};
-
 app.use('/api', apiLimiter);
-app.use('/api', requireDatabaseReady);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/thoughts', thoughtRoutes);
@@ -158,7 +134,7 @@ app.use('/api/calls', callRoutes);
 app.use('/api', notFoundHandler);
 
 // Allow direct asset URLs like /uploads/<id> in addition to /api/uploads/<id>
-app.get('/uploads/:id', apiLimiter, requireDatabaseReady, mongoIdParamRule('id'), getUploadById);
+app.get('/uploads/:id', apiLimiter, idParamRule('id'), getUploadById);
 
 app.get('/', (_req, res) => {
   return sendResponse(res, 200, 'OverThink API is running.', {

@@ -1,6 +1,6 @@
 # OverThink Backend API
 
-Production-ready Node.js, Express, and MongoDB (Mongoose) backend for **OverThink** — where users submit a thought, business challenge, career question, or personal problem and receive meaningful guidance from a human consultant or AI within 24 hours.
+Node.js and Express REST API skeleton for **OverThink** — ready for a fresh database setup.
 
 ---
 
@@ -11,26 +11,24 @@ THINK_BACKEND/
 ├── render.yaml                       # Render Blueprint (Web Service rooted at backend/)
 ├── README.md                         # Root overview & deployment guide
 ├── DEPLOY.md                         # Deployment checklist
-├── backend/
-│   ├── src/
-│   │   ├── config/
-│   │   │   └── db.js                 # MongoDB connection (MONGO_URI required, retry-friendly)
-│   │   ├── models/                   # Mongoose schemas (User, Thought, Reply, Conversation, etc.)
-│   │   ├── controllers/              # Route handlers (auth, thoughts, replies, uploads, etc.)
-│   │   ├── routes/                   # Express routers mounted under /api/*
-│   │   ├── middleware/               # auth, errorHandler, rateLimiters, validate
-│   │   ├── utils/
-│   │   │   ├── response.js           # Standardized { success, message, data } JSON helper
-│   │   │   └── sendEmail.js          # Resend / Brevo HTTPS email + SMTP fallback
-│   │   ├── app.js                    # Express setup, Helmet, CORS, /health, /api/* routes
-│   │   └── server.js                 # Binds 0.0.0.0:PORT first, connects DB with retries
-│   ├── docs/
-│   │   └── react-api-adapter.js      # Vite/React API client reference (VITE_API_URL)
-│   ├── .env                          # Local secrets (gitignored, never commit)
-│   ├── .env.example
-│   ├── .gitignore
-│   ├── package.json
-│   └── README.md
+└── backend/
+    ├── src/
+    │   ├── controllers/              # Route handler stubs ready for fresh DB integration
+    │   ├── routes/                   # Express routers mounted under /api/*
+    │   ├── middleware/               # auth, errorHandler, rateLimiters, validate
+    │   ├── utils/
+    │   │   ├── response.js           # Standardized { success, message, data } JSON helper
+    │   │   ├── sanitize.js           # Input array/attachment sanitization helpers
+    │   │   └── sendEmail.js          # Resend / Brevo HTTPS email + SMTP fallback
+    │   ├── app.js                    # Express setup, Helmet, CORS, /health, /api/* routes
+    │   └── server.js                 # Binds 0.0.0.0:PORT with graceful shutdown
+    ├── docs/
+    │   └── react-api-adapter.js      # Vite/React API client reference (VITE_API_URL)
+    ├── .env                          # Local secrets (gitignored, never commit)
+    ├── .env.example
+    ├── .gitignore
+    ├── package.json
+    └── README.md
 ```
 
 ---
@@ -43,8 +41,6 @@ Copy `backend/.env.example` to `backend/.env` for local development.
 | --- | --- | --- |
 | `NODE_ENV` | Runtime environment (`development` \| `production`) | `production` |
 | `PORT` | Port the Express server listens on (Render injects automatically) | `5000` |
-| `MONGO_URI` | MongoDB Atlas or local MongoDB connection URI (**required**) | `mongodb+srv://...` (or `mongodb://127.0.0.1:27017/overthink` locally) |
-| `LOCAL_MONGO_URI` | Optional development-only local MongoDB fallback if a remote `MONGO_URI` is unreachable locally (ignored in production/Render) | `mongodb://127.0.0.1:27017/overthink` |
 | `JWT_SECRET` | Secret key used to sign/verify JWT tokens (**required**) | 64+ char random string |
 | `JWT_EXPIRES_IN` | JWT token lifetime | `7d` |
 | `CLIENT_URL` | Comma-separated exact CORS origins (also allows `https://thinkhere-*.vercel.app` previews) | `https://thinkhere.vercel.app` |
@@ -71,7 +67,7 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-The API binds to `0.0.0.0:5000` and connects to MongoDB (`MONGO_URI`) with automatic startup retries.
+The API binds to `0.0.0.0:5000`.
 
 ---
 
@@ -79,53 +75,36 @@ The API binds to `0.0.0.0:5000` and connects to MongoDB (`MONGO_URI`) with autom
 
 All responses share `{ "success": boolean, "message": string, "data": any }`.
 
-### Health
+### Health & Root
 
-- **`GET /health`** — Lightweight liveness endpoint returning `200 OK` immediately without touching MongoDB (used by Render health checks and UptimeRobot keep-alive).
-- **`GET /api/health`** — Returns `200 OK` with API status and MongoDB connection state (`connected`, `connecting`, `disconnected`).
+- **`GET /`** — Returns `200 OK` API status summary.
+- **`GET /health`** — Lightweight liveness endpoint returning `200 OK` immediately (used by Render health checks and UptimeRobot keep-alive).
+- **`GET /api/health`** — Returns `200 OK` with API status and `database: "not_configured"` until a database is wired up.
 
-### Authentication (`/api/auth`)
+### Scaffolded API Routes (`501 Not Implemented` until connected to a database)
 
-- **`POST /api/auth/register`** — Register a `user`, `client`, or `consultant` account (rate limited, bcrypt 12 rounds).
-- **`POST /api/auth/login`** — Authenticate with `email` / `mobile` / `identifier` + `password` (`200 OK`).
-- **`POST /api/auth/reset-password`** — Verifies matching `email` and registered `mobile` and updates the password in MongoDB.
-- **`GET /api/auth/me`** — Protected (`Authorization: Bearer <token>`), returns current user.
-- **`PATCH /api/auth/me`** — Protected, updates profile, preferences, assessment/verification status, bookmarks, and resume profile (`role` changes remain restricted to `admin` users).
-- **`GET /api/auth/consultants`** — Public consultant directory profiles.
-
-### Thoughts, Conversations, Replies, Uploads & Newsletter
-
-- **`/api/thoughts`** — Submit, list, inspect, accept, update status, bookmark, and mute thoughts.
-- **`/api/conversations`** — 1-on-1 consultation rooms, messages, read receipts, and message deletion.
-- **`/api/replies`** — Post consultant/AI replies and fetch thought replies.
-- **`/api/uploads`** — `POST /api/uploads` stores up to 5 MB in MongoDB and returns `url: "/uploads/<id>"`; `GET /api/uploads/:id` serves the file.
-- **`/api/notifications`**, **`/api/jobs`**, **`/api/calls`**, **`/api/newsletter`** — Supporting platform endpoints.
+- **`/api/auth`** — `POST /register`, `POST /login`, `POST /reset-password`, `GET /me`, `PATCH /me`, `GET /consultants`
+- **`/api/thoughts`** — `GET /my`, `POST /`, `GET /`, `GET /:id`, `POST /:id/accept`, `PATCH /:id/status`, `POST /:id/save`, `PATCH /:id/mute`
+- **`/api/conversations`** — `GET /`, `POST /:id/messages`, `PATCH /:id/read`, `DELETE /:id/messages/:messageId`
+- **`/api/replies`** — `POST /`, `GET /:thoughtId`
+- **`/api/uploads`** — `POST /`, `GET /:id` (also mounted at `/uploads/:id`)
+- **`/api/notifications`**, **`/api/jobs`**, **`/api/calls`**, **`/api/newsletter`** — Supporting route groups with request validation and auth middleware ready.
 
 ---
 
-## Deployment (MongoDB Atlas + Render + Vercel)
+## Deployment (Render + Vercel)
 
-### 1. MongoDB Atlas Setup
-1. Sign in to [MongoDB Atlas](https://cloud.mongodb.com/) and create an **M0 Free** cluster in a region near your Render service.
-2. **Database User**: Go to **Security -> Database Access -> Add New Database User**, select **Password** auth, create a username and strong password (URL-encode special characters like `@` -> `%40`), and grant **Read and write to any database** (or `readWrite` on `OverThink`).
-3. **Network Access (`0.0.0.0/0`)**: Go to **Security -> Network Access -> Add IP Address -> Allow Access from Anywhere** (`0.0.0.0/0`) and confirm (required because Render free-tier services have dynamic outbound IPs).
-4. **Connection String**: Go to **Database -> Connect -> Drivers (Node.js)**, copy the SRV URI, replace `<password>` with your DB user password, and add `/OverThink` before `?`:
-   ```text
-   mongodb+srv://<username>:<password>@<cluster-host>/OverThink?retryWrites=true&w=majority
-   ```
-
-### 2. Render Web Service Setup (Backend)
+### 1. Render Web Service Setup (Backend)
 You can deploy automatically using the root `render.yaml` Blueprint or manually:
 1. In [Render](https://dashboard.render.com/), click **New + -> Web Service** and connect `krishlad334-cloud/THINK_BACKEND`.
 2. Configure:
    - **Root Directory**: `backend`
-   - **Runtime**: `Node`
+   - **Runtime**: `Node` (>=20)
    - **Build Command**: `npm install`
    - **Start Command**: `npm start`
    - **Health Check Path**: `/health`
 3. Add these **Environment Variables** in Render:
    - `NODE_ENV` = `production`
-   - `MONGO_URI` = your MongoDB Atlas SRV URI from Step 1
    - `JWT_SECRET` = strong 64+ character random secret (`node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`)
    - `JWT_EXPIRES_IN` = `7d`
    - `CLIENT_URL` = `https://thinkhere.vercel.app` *(comma-separated if adding more exact origins such as `http://localhost:5173`; Vercel previews matching `https://thinkhere-*.vercel.app` are already permitted)*
@@ -135,13 +114,12 @@ You can deploy automatically using the root `render.yaml` Blueprint or manually:
    *(Render automatically sets `PORT`; do not hardcode a different `PORT`.)*
 4. Deploy and verify `https://overthink-backend.onrender.com/health` returns `200 OK`.
 
-### 3. Update Frontend URL & Redeploy Vercel
-- **React/Vite frontend on Vercel (`https://thinkhere.vercel.app/`)**:
-  1. Go to **Vercel Dashboard -> Project Settings -> Environment Variables**.
-  2. Set `VITE_API_URL` = `https://overthink-backend.onrender.com/api`.
-  3. Save and open **Deployments -> ... -> Redeploy** (required so Vite bakes the updated `VITE_API_URL` into the production build).
+### 2. Update Frontend URL & Redeploy Vercel
+1. Go to **Vercel Dashboard -> Project Settings -> Environment Variables**.
+2. Set `VITE_API_URL` = `https://overthink-backend.onrender.com/api`.
+3. Save and open **Deployments -> ... -> Redeploy** (required so Vite bakes the updated `VITE_API_URL` into the production build).
 
-### 4. Keep the Backend Awake
+### 3. Keep the Backend Awake
 Render Free Web Services spin down after **15 minutes** of inactivity (causing ~30–60s cold starts):
-- **Free option (UptimeRobot)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pointing to `https://overthink-backend.onrender.com/health` with a **5-minute** interval. Because `/health` does not touch MongoDB and sits outside the `/api` rate limiter, it keeps the container warm without database overhead.
+- **Free option (UptimeRobot)**: Create an **HTTP(s)** monitor at [UptimeRobot](https://uptimerobot.com/) pointing to `https://overthink-backend.onrender.com/health` with a **5-minute** interval.
 - **Paid alternative (Render Starter+)**: Upgrading your Render Web Service from **Free** to **Starter** or higher keeps the instance running 24/7 with zero spin-down or cold-start delays.

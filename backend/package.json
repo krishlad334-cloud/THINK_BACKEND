@@ -1,7 +1,7 @@
 {
   "name": "overthink-backend",
   "version": "1.0.0",
-  "description": "Production-ready Node.js, Express, and MongoDB backend for OverThink",
+  "description": "Node.js and Express backend API skeleton for OverThink",
   "main": "src/server.js",
   "engines": {
     "node": ">=20"
@@ -13,8 +13,6 @@
   "keywords": [
     "overthink",
     "express",
-    "mongodb",
-    "mongoose",
     "rest-api"
   ],
   "license": "ISC",
@@ -27,7 +25,6 @@
     "express-validator": "^7.2.1",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.24.12",
     "morgan": "^1.10.0",
     "nodemailer": "^6.10.0"
   },

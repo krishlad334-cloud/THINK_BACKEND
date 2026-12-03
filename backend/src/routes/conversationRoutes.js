@@ -6,7 +6,7 @@ const {
   deleteMessage,
 } = require('../controllers/conversationController');
 const { protect } = require('../middleware/auth');
-const { mongoIdParamRule, sendMessageRules } = require('../middleware/validate');
+const { idParamRule, sendMessageRules } = require('../middleware/validate');
 
 const router = express.Router();
 
@@ -14,11 +14,11 @@ router.use(protect);
 
 router.get('/', getConversations);
 router.post('/:id/messages', sendMessageRules, sendMessage);
-router.patch('/:id/read', mongoIdParamRule('id'), markConversationRead);
+router.patch('/:id/read', idParamRule('id'), markConversationRead);
 router.delete(
   '/:id/messages/:messageId',
-  mongoIdParamRule('id'),
-  mongoIdParamRule('messageId'),
+  idParamRule('id'),
+  idParamRule('messageId'),
   deleteMessage
 );
 

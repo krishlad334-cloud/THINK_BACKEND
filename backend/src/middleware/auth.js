@@ -1,5 +1,4 @@
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
 const { AppError } = require('./errorHandler');
 
 const extractBearerToken = (req) => {
@@ -9,7 +8,13 @@ const extractBearerToken = (req) => {
   return match ? match[1] : null;
 };
 
-const protect = async (req, _res, next) => {
+const buildUserFromToken = (decoded) => ({
+  _id: decoded.id,
+  id: decoded.id,
+  role: decoded.role || 'user',
+});
+
+const protect = (req, _res, next) => {
   try {
     const token = extractBearerToken(req);
     if (!token) {
@@ -22,20 +27,14 @@ const protect = async (req, _res, next) => {
     }
 
     const decoded = jwt.verify(token, secret);
-    const user = await User.findById(decoded.id);
-
-    if (!user) {
-      return next(new AppError('User belonging to this token no longer exists.', 401));
-    }
-
-    req.user = user;
+    req.user = buildUserFromToken(decoded);
     return next();
   } catch (err) {
     return next(err);
   }
 };
 
-const optionalProtect = async (req, _res, next) => {
+const optionalProtect = (req, _res, next) => {
   try {
     const token = extractBearerToken(req);
     if (!token || !process.env.JWT_SECRET) {
@@ -43,10 +42,7 @@ const optionalProtect = async (req, _res, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id);
-    if (user) {
-      req.user = user;
-    }
+    req.user = buildUserFromToken(decoded);
     return next();
   } catch (_err) {
     return next();

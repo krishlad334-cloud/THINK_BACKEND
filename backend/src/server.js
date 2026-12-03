@@ -5,31 +5,10 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
-const mongoose = require('mongoose');
-const connectDB = require('./config/db');
 const app = require('./app');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = '0.0.0.0';
-const DB_MAX_RETRIES = 5;
-const DB_RETRY_DELAY_MS = 5000;
-
-const rawMongoUri = connectDB.getRawMongoUri();
-const mongoUri = connectDB.getMongoUri();
-if (!mongoUri) {
-  console.error('FATAL: MONGO_URI (or MONGODB_URI) is not set in environment variables. Set MONGO_URI before starting the server.');
-  process.exit(1);
-}
-
-if (!/^mongodb(?:\+srv)?:\/\//i.test(mongoUri)) {
-  console.error('FATAL: MONGO_URI must start with "mongodb://" or "mongodb+srv://". Check your environment configuration.');
-  process.exit(1);
-}
-
-if (/<username>|<password>|<cluster-host>|%3Cusername%3E|%3Cpassword%3E|%3Ccluster-host%3E/i.test(rawMongoUri)) {
-  console.error('FATAL: MONGO_URI still contains placeholder text (<username>, <password>, or <cluster-host>). Replace placeholders and URL-encode special characters like @ -> %40.');
-  process.exit(1);
-}
 
 const jwtSecret = String(process.env.JWT_SECRET || '').trim();
 if (!jwtSecret) {
@@ -47,7 +26,6 @@ if (process.env.NODE_ENV === 'production' && jwtSecret.length < 32) {
 }
 
 let server;
-let retryTimer = null;
 let isShuttingDown = false;
 
 const getLanAddresses = () => {
@@ -65,72 +43,26 @@ const getLanAddresses = () => {
   return addresses;
 };
 
-const connectWithRetry = async (attempt = 1) => {
-  if (isShuttingDown) return;
-
-  try {
-    await connectDB({ exitOnFailure: false });
-  } catch (err) {
-    const misconfiguredRenderLocalhost =
-      Boolean(process.env.RENDER) && connectDB.isLocalMongoUri(connectDB.getMongoUri());
-
-    if (misconfiguredRenderLocalhost || attempt >= DB_MAX_RETRIES) {
-      const reason = misconfiguredRenderLocalhost
-        ? `MongoDB URI points to localhost on Render (${err.message}).`
-        : `MongoDB connection failed after ${DB_MAX_RETRIES} attempts (${err.message}).`;
-      console.error(`${reason} Exiting so the process manager can restart.`);
-      await shutdown('DB_RETRY_EXHAUSTED', 1);
-      return;
-    }
-
-    console.warn(
-      `MongoDB connection attempt ${attempt}/${DB_MAX_RETRIES} failed. Retrying in ${DB_RETRY_DELAY_MS / 1000}s...`
-    );
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      connectWithRetry(attempt + 1);
-    }, DB_RETRY_DELAY_MS);
-  }
-};
-
-const closeDatabase = async () => {
-  try {
-    if (mongoose.connection.readyState !== 0) {
-      await mongoose.connection.close();
-      console.log('MongoDB connection closed.');
-    }
-  } catch (err) {
-    console.error('Error closing MongoDB connection:', err.message);
-  }
-};
-
-const shutdown = async (signal, exitCode = 0) => {
+const shutdown = (signal, exitCode = 0) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
-
-  if (retryTimer) {
-    clearTimeout(retryTimer);
-    retryTimer = null;
-  }
 
   console.log(`\nReceived ${signal}. Shutting down gracefully...`);
   if (server) {
     const forceTimer = setTimeout(() => {
-      closeDatabase().finally(() => process.exit(exitCode));
+      process.exit(exitCode);
     }, 5000);
     forceTimer.unref();
 
-    server.close(async () => {
+    server.close(() => {
       clearTimeout(forceTimer);
       console.log('HTTP server closed.');
-      await closeDatabase();
       process.exit(exitCode);
     });
     if (typeof server.closeAllConnections === 'function') {
       server.closeAllConnections();
     }
   } else {
-    await closeDatabase();
     process.exit(exitCode);
   }
 };
@@ -146,7 +78,6 @@ const startServer = () => {
         console.log(`LAN / Mobile access: http://${ip}:${PORT}`);
       });
     }
-    connectWithRetry();
   });
 
   server.on('error', (err) => {
