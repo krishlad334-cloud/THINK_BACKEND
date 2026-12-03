@@ -11,6 +11,8 @@ const connectDB = require('../config/db');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = '0.0.0.0';
+const DB_MAX_RETRIES = 5;
+const DB_RETRY_DELAY_MS = 5000;
 
 const jwtSecret = String(process.env.JWT_SECRET || '').trim();
 
@@ -34,7 +36,15 @@ if (process.env.NODE_ENV === 'production' && jwtSecret.length < 32) {
   );
 }
 
+try {
+  connectDB.validateMongoConfig();
+} catch (err) {
+  console.error('FATAL:', err.message);
+  process.exit(1);
+}
+
 let server;
+let retryTimer = null;
 let isShuttingDown = false;
 
 const getLanAddresses = () => {
@@ -55,6 +65,11 @@ const getLanAddresses = () => {
 const shutdown = async (signal, exitCode = 0) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
+
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
 
   console.log(`\nReceived ${signal}. Shutting down gracefully...`);
 
@@ -81,39 +96,58 @@ const shutdown = async (signal, exitCode = 0) => {
   }
 };
 
-const startServer = async () => {
+const connectWithRetry = async (attempt = 1) => {
+  if (isShuttingDown) return;
+
   try {
     await connectDB({ exitOnFailure: false });
-
-    server = app.listen(PORT, HOST, () => {
-      console.log(
-        `OverThink backend listening on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`
+  } catch (err) {
+    if (attempt >= DB_MAX_RETRIES) {
+      console.error(
+        `FATAL: MongoDB connection failed after ${DB_MAX_RETRIES} attempts (${err.message}). Exiting.`
       );
-      console.log(`Local access: http://localhost:${PORT}`);
-      console.log(`Health check: http://localhost:${PORT}/api/health`);
+      await shutdown('DB_RETRY_EXHAUSTED', 1);
+      return;
+    }
 
-      if (process.env.NODE_ENV !== 'production') {
-        getLanAddresses().forEach((ip) => {
-          console.log(`LAN / Mobile access: http://${ip}:${PORT}`);
-        });
-      }
-    });
-
-    server.on('error', (err) => {
-      if (err.code === 'EADDRINUSE') {
-        console.error(
-          `FATAL: Port ${PORT} is already in use. Stop the existing server on port ${PORT} or set a different PORT in backend/.env.`
-        );
-      } else {
-        console.error('HTTP server error:', err.message);
-      }
-
-      process.exit(1);
-    });
-  } catch (error) {
-    console.error('FATAL: Backend startup failed:', error.message);
-    process.exit(1);
+    console.warn(
+      `MongoDB connection attempt ${attempt}/${DB_MAX_RETRIES} failed. Retrying in ${DB_RETRY_DELAY_MS / 1000}s...`
+    );
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connectWithRetry(attempt + 1);
+    }, DB_RETRY_DELAY_MS);
   }
+};
+
+const startServer = () => {
+  server = app.listen(PORT, HOST, () => {
+    console.log(
+      `OverThink backend listening on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`
+    );
+    console.log(`Local access: http://localhost:${PORT}`);
+    console.log(`Health check: http://localhost:${PORT}/api/health`);
+
+    if (process.env.NODE_ENV !== 'production') {
+      getLanAddresses().forEach((ip) => {
+        console.log(`LAN / Mobile access: http://${ip}:${PORT}`);
+      });
+    }
+
+    connectWithRetry();
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `FATAL: Port ${PORT} is already in use. Stop the existing server on port ${PORT} or set a different PORT in backend/.env.`
+      );
+    } else {
+      console.error('HTTP server error:', err.message);
+    }
+
+    process.exit(1);
+  });
 };
 
 process.on('unhandledRejection', (err) => {

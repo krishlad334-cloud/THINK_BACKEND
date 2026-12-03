@@ -59,6 +59,33 @@ const hasMissingDbName = (uri) => {
   return !pathOnly || pathOnly === '/';
 };
 
+const validateMongoConfig = () => {
+  const rawUri = getRawMongoUri();
+  const uri = getMongoUri();
+
+  if (!uri) {
+    throw new Error('MONGO_URI (or MONGODB_URI) is not set in environment variables.');
+  }
+
+  if (!/^mongodb(?:\+srv)?:\/\//i.test(uri)) {
+    throw new Error('MONGO_URI must start with "mongodb://" or "mongodb+srv://".');
+  }
+
+  if (/<username>|<password>|<cluster-host>|%3Cusername%3E|%3Cpassword%3E|%3Ccluster-host%3E/i.test(rawUri)) {
+    throw new Error(
+      'MONGO_URI still contains placeholder text (<username>, <password>, or <cluster-host>).'
+    );
+  }
+
+  if (process.env.RENDER && isLocalMongoUri(uri)) {
+    throw new Error(
+      'MONGO_URI points to localhost/127.0.0.1 on Render. Set MONGO_URI to your mongodb+srv:// Atlas URI.'
+    );
+  }
+
+  return uri;
+};
+
 const registerConnectionListeners = () => {
   if (listenersRegistered) return;
   listenersRegistered = true;
@@ -77,27 +104,10 @@ const registerConnectionListeners = () => {
 };
 
 const connectDB = async ({ exitOnFailure = true } = {}) => {
-  const rawUri = getRawMongoUri();
-  const uri = getMongoUri();
-
-  if (!uri) {
-    const err = new Error('MONGO_URI (or MONGODB_URI) is not set in environment variables.');
-    console.error('FATAL:', err.message);
-    if (exitOnFailure) process.exit(1);
-    throw err;
-  }
-
-  if (!/^mongodb(?:\+srv)?:\/\//i.test(uri)) {
-    const err = new Error('MONGO_URI must start with "mongodb://" or "mongodb+srv://".');
-    console.error('FATAL:', err.message);
-    if (exitOnFailure) process.exit(1);
-    throw err;
-  }
-
-  if (/<username>|<password>|<cluster-host>|%3Cusername%3E|%3Cpassword%3E|%3Ccluster-host%3E/i.test(rawUri)) {
-    const err = new Error(
-      'MONGO_URI still contains placeholder text (<username>, <password>, or <cluster-host>).'
-    );
+  let uri;
+  try {
+    uri = validateMongoConfig();
+  } catch (err) {
     console.error('FATAL:', err.message);
     if (exitOnFailure) process.exit(1);
     throw err;
@@ -127,13 +137,9 @@ const connectDB = async ({ exitOnFailure = true } = {}) => {
     return conn;
   } catch (error) {
     console.error('MongoDB Connection Failed:', error.message);
-    if (process.env.RENDER && isLocalMongoUri(uri)) {
+    if (!isLocalMongoUri(uri)) {
       console.error(
-        'Hint: MONGO_URI points to localhost/127.0.0.1 on Render. Set MONGO_URI to your mongodb+srv:// Atlas URI.'
-      );
-    } else if (!isLocalMongoUri(uri)) {
-      console.error(
-        'Hint: Check MongoDB Atlas Network Access (allow your IP or 0.0.0.0/0), cluster status, and database credentials.'
+        'Hint: Check MongoDB Atlas Network Access (allow your IP or 0.0.0.0/0 for Render), cluster status, and database credentials.'
       );
     }
 
@@ -158,5 +164,6 @@ const closeDB = async () => {
 connectDB.closeDB = closeDB;
 connectDB.getMongoUri = getMongoUri;
 connectDB.isLocalMongoUri = isLocalMongoUri;
+connectDB.validateMongoConfig = validateMongoConfig;
 
 module.exports = connectDB;
