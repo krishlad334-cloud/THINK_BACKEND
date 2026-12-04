@@ -6,13 +6,11 @@ const notificationSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
-      index: true,
     },
     recipientRole: {
       type: String,
       trim: true,
       default: null,
-      index: true,
     },
     title: {
       type: String,
@@ -45,12 +43,18 @@ const notificationSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    readBy: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: 'User',
+      default: [],
+    },
   },
   {
     timestamps: true,
     toJSON: {
       transform: (_doc, ret) => {
         delete ret.__v;
+        delete ret.readBy;
         return ret;
       },
     },

@@ -1,7 +1,7 @@
 const express = require('express');
 const { getCalls, startCall, endCall } = require('../controllers/callController');
 const { protect } = require('../middleware/auth');
-const { startCallRules, endCallRules } = require('../middleware/validate');
+const { startCallRules, endCallRules } = require('../validators');
 
 const router = express.Router();
 

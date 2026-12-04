@@ -16,7 +16,7 @@ const {
   listThoughtsRules,
   idParamRule,
   updateStatusRules,
-} = require('../middleware/validate');
+} = require('../validators');
 
 const router = express.Router();
 

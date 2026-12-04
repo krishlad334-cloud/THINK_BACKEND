@@ -89,7 +89,7 @@ const applyToJob = async (req, res, next) => {
       meetsQualification: String(req.body.meetsQualification || 'Yes').trim(),
       matchesWorkMode: String(req.body.matchesWorkMode || 'Yes').trim(),
       coverNote: String(req.body.coverNote || '').trim(),
-      followCompany: req.body.followCompany !== false,
+      followCompany: req.body.followCompany !== false && req.body.followCompany !== 'false',
       submittedAt,
     });
 

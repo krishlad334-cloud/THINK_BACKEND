@@ -55,12 +55,18 @@ const endCall = async (req, res, next) => {
       Math.round((now.getTime() - new Date(call.startedAt).getTime()) / 1000)
     );
 
+    const rawDuration = req.body.durationSeconds;
+    const hasExplicitDuration =
+      rawDuration !== undefined &&
+      rawDuration !== null &&
+      String(rawDuration).trim() !== '' &&
+      Number.isFinite(Number(rawDuration));
+
     call.status = 'ended';
     call.endedAt = now;
-    call.durationSeconds =
-      req.body.durationSeconds !== undefined
-        ? Math.max(0, Number(req.body.durationSeconds) || 0)
-        : elapsed;
+    call.durationSeconds = hasExplicitDuration
+      ? Math.max(0, Number(rawDuration))
+      : elapsed;
     await call.save();
 
     return sendResponse(res, 200, 'Call session saved.', {

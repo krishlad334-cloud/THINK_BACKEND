@@ -4,8 +4,40 @@ let listenersRegistered = false;
 
 const DEFAULT_DB_NAME = 'OverThink';
 const LOCAL_MONGO_URI_REGEX = /^mongodb:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
-const MONGO_URI_PARTS_REGEX = /^(mongodb(?:\+srv)?:\/\/)([^/?#]+)(.*)$/i;
+const MONGO_SCHEME_REGEX = /^(mongodb(?:\+srv)?:\/\/)(.+)$/i;
+const MONGO_AUTHORITY_HOST_REGEX =
+  /^(?:localhost|\[::1\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?::\d+)?(?:,(?:localhost|\[::1\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?::\d+)?)*$/;
 const PERCENT_ENCODED_TOKEN_REGEX = /(%[0-9A-Fa-f]{2})/g;
+
+const splitMongoUriParts = (uri) => {
+  const schemeMatch = uri.match(MONGO_SCHEME_REGEX);
+  if (!schemeMatch) return null;
+
+  const [, scheme, rest] = schemeMatch;
+  const lastAtIndex = rest.lastIndexOf('@');
+
+  if (lastAtIndex !== -1) {
+    const afterAt = rest.slice(lastAtIndex + 1);
+    const suffixMatch = afterAt.match(/^([^/?#]+)(.*)$/);
+    if (suffixMatch && MONGO_AUTHORITY_HOST_REGEX.test(suffixMatch[1])) {
+      return {
+        scheme,
+        userInfo: rest.slice(0, lastAtIndex),
+        hosts: suffixMatch[1],
+        suffix: suffixMatch[2] || '',
+      };
+    }
+  }
+
+  const noAuthMatch = rest.match(/^([^/?#]+)(.*)$/);
+  if (!noAuthMatch) return null;
+  return {
+    scheme,
+    userInfo: null,
+    hosts: noAuthMatch[1],
+    suffix: noAuthMatch[2] || '',
+  };
+};
 
 const encodeCredentialComponent = (value) =>
   String(value || '')
@@ -19,19 +51,17 @@ const cleanRawUri = (rawUri) =>
     .replace(/^(['"])(.*)\1$/, '$2')
     .trim();
 
+/**
+ * Percent-encodes MongoDB URI username/password components while preserving valid escapes.
+ */
 const normalizeMongoUri = (rawUri) => {
   const trimmed = cleanRawUri(rawUri);
   if (!trimmed) return '';
 
-  const match = trimmed.match(MONGO_URI_PARTS_REGEX);
-  if (!match) return trimmed;
+  const parts = splitMongoUriParts(trimmed);
+  if (!parts || parts.userInfo === null) return trimmed;
 
-  const [, scheme, authority, suffix] = match;
-  const lastAtIndex = authority.lastIndexOf('@');
-  if (lastAtIndex === -1) return trimmed;
-
-  const userInfo = authority.slice(0, lastAtIndex);
-  const hosts = authority.slice(lastAtIndex + 1);
+  const { scheme, userInfo, hosts, suffix } = parts;
   const colonIndex = userInfo.indexOf(':');
 
   if (colonIndex === -1) {
@@ -51,14 +81,16 @@ const isLocalMongoUri = (uri) => LOCAL_MONGO_URI_REGEX.test(normalizeMongoUri(ur
 
 const hasMissingDbName = (uri) => {
   const normalized = normalizeMongoUri(uri);
-  const match = normalized.match(MONGO_URI_PARTS_REGEX);
-  if (!match) return false;
+  const parts = splitMongoUriParts(normalized);
+  if (!parts) return false;
 
-  const suffix = match[3] || '';
-  const pathOnly = suffix.split(/[?#]/)[0];
+  const pathOnly = parts.suffix.split(/[?#]/)[0];
   return !pathOnly || pathOnly === '/';
 };
 
+/**
+ * Validates that MONGO_URI is present, well-formed, and contains no example placeholders.
+ */
 const validateMongoConfig = () => {
   const rawUri = getRawMongoUri();
   const uri = getMongoUri();
@@ -103,6 +135,9 @@ const registerConnectionListeners = () => {
   });
 };
 
+/**
+ * Establishes a Mongoose connection to MongoDB using validated configuration.
+ */
 const connectDB = async ({ exitOnFailure = true } = {}) => {
   let uri;
   try {
@@ -150,6 +185,9 @@ const connectDB = async ({ exitOnFailure = true } = {}) => {
   }
 };
 
+/**
+ * Gracefully disconnects Mongoose when the process shuts down.
+ */
 const closeDB = async () => {
   try {
     if (mongoose.connection.readyState !== 0) {
@@ -163,6 +201,8 @@ const closeDB = async () => {
 
 connectDB.closeDB = closeDB;
 connectDB.getMongoUri = getMongoUri;
+connectDB.normalizeMongoUri = normalizeMongoUri;
+connectDB.hasMissingDbName = hasMissingDbName;
 connectDB.isLocalMongoUri = isLocalMongoUri;
 connectDB.validateMongoConfig = validateMongoConfig;
 

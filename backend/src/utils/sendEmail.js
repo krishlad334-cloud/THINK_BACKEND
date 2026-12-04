@@ -1,6 +1,7 @@
 const nodemailer = require('nodemailer');
 
 let cachedTransporter = null;
+let cachedTransporterKey = null;
 
 const escapeHtml = (str = '') =>
   String(str)
@@ -42,17 +43,25 @@ const pickConfiguredEnv = (...keys) => {
 };
 
 const getSmtpTransporter = () => {
-  if (cachedTransporter) return cachedTransporter;
-
   const { EMAIL_HOST, EMAIL_PORT, EMAIL_SECURE, EMAIL_USER, EMAIL_PASS } = process.env;
   if (!isConfiguredValue(EMAIL_USER) || !isConfiguredValue(EMAIL_PASS)) {
     return null;
   }
 
+  const host = EMAIL_HOST || 'smtp.gmail.com';
+  const port = Number(EMAIL_PORT) || 587;
+  const secure = EMAIL_SECURE === 'true';
+  const configKey = `${host}:${port}:${secure}:${EMAIL_USER}`;
+
+  if (cachedTransporter && cachedTransporterKey === configKey) {
+    return cachedTransporter;
+  }
+
+  cachedTransporterKey = configKey;
   cachedTransporter = nodemailer.createTransport({
-    host: EMAIL_HOST || 'smtp.gmail.com',
-    port: Number(EMAIL_PORT) || 587,
-    secure: EMAIL_SECURE === 'true',
+    host,
+    port,
+    secure,
     connectionTimeout: 8000,
     greetingTimeout: 8000,
     socketTimeout: 10000,
@@ -67,12 +76,13 @@ const getSmtpTransporter = () => {
 
 const sendViaResend = async ({ from, to, subject, text, html }) => {
   const apiKey = pickConfiguredEnv('RESEND_API_KEY', 'EMAIL_API_KEY');
-  if (!apiKey || !from) {
+  const parsedFrom = parseEmailAddress(from);
+  if (!apiKey || !isConfiguredValue(parsedFrom.email)) {
     return {
       sent: false,
       skipped: true,
       provider: 'resend',
-      reason: 'RESEND_API_KEY (or EMAIL_API_KEY) and EMAIL_FROM are required for Resend.',
+      reason: 'RESEND_API_KEY (or EMAIL_API_KEY) and a non-placeholder EMAIL_FROM are required for Resend.',
     };
   }
 
@@ -108,12 +118,12 @@ const sendViaResend = async ({ from, to, subject, text, html }) => {
 const sendViaBrevo = async ({ from, to, subject, text, html }) => {
   const apiKey = pickConfiguredEnv('BREVO_API_KEY', 'EMAIL_API_KEY');
   const parsedFrom = parseEmailAddress(from);
-  if (!apiKey || !parsedFrom.email) {
+  if (!apiKey || !isConfiguredValue(parsedFrom.email)) {
     return {
       sent: false,
       skipped: true,
       provider: 'brevo',
-      reason: 'BREVO_API_KEY (or EMAIL_API_KEY) and EMAIL_FROM are required for Brevo.',
+      reason: 'BREVO_API_KEY (or EMAIL_API_KEY) and a non-placeholder EMAIL_FROM are required for Brevo.',
     };
   }
 

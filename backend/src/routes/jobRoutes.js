@@ -1,7 +1,7 @@
 const express = require('express');
 const { getJobsState, toggleSaveJob, applyToJob } = require('../controllers/jobController');
 const { protect } = require('../middleware/auth');
-const { jobIdParamRule, applyJobRules } = require('../middleware/validate');
+const { jobIdParamRule, applyJobRules } = require('../validators');
 
 const router = express.Router();
 

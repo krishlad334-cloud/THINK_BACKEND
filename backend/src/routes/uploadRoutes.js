@@ -1,7 +1,7 @@
 const express = require('express');
 const { createUpload, getUploadById } = require('../controllers/uploadController');
 const { protect } = require('../middleware/auth');
-const { createUploadRules, idParamRule } = require('../middleware/validate');
+const { createUploadRules, idParamRule } = require('../validators');
 
 const router = express.Router();
 

@@ -1,11 +1,25 @@
 const Reply = require('../models/Reply');
 const Thought = require('../models/Thought');
+const User = require('../models/User');
 const Conversation = require('../models/Conversation');
 const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sendThoughtAnsweredEmail } = require('../utils/sendEmail');
 const { sanitizeStringArray } = require('../utils/sanitize');
+const { THOUGHT_POPULATE_SPEC } = require('./thoughtController');
+
+const resolveThoughtRecipientUser = async (thought) => {
+  if (thought.user) {
+    return User.findById(thought.user).select('name email role avatar preferences');
+  }
+  if (thought.email) {
+    return User.findOne({ email: thought.email.toLowerCase() }).select(
+      'name email role avatar preferences'
+    );
+  }
+  return null;
+};
 
 const createReply = async (req, res, next) => {
   try {
@@ -31,6 +45,11 @@ const createReply = async (req, res, next) => {
       actionChecklist: sanitizeStringArray(actionChecklist, 30, 300),
     });
 
+    const recipientUser = await resolveThoughtRecipientUser(thought);
+    if (!thought.user && recipientUser) {
+      thought.user = recipientUser._id;
+    }
+
     thought.status = 'answered';
     if (!isAI && !thought.assignedConsultant) {
       thought.assignedConsultant = req.user._id;
@@ -50,26 +69,33 @@ const createReply = async (req, res, next) => {
     }
 
     let emailNotification = { sent: false, skipped: true };
-    try {
-      emailNotification = await sendThoughtAnsweredEmail({
-        to: thought.email,
-        name: thought.name,
-        thoughtMessage: thought.message,
-        replyMessage: reply.message,
-        responderName,
-        thoughtId: thought._id,
-      });
-    } catch (emailErr) {
-      console.error('[Reply Email Notification Error]', emailErr.message);
-      emailNotification = { sent: false, skipped: false, error: emailErr.message };
+    const allowsEmail = recipientUser?.preferences?.emailNotifications !== false;
+
+    if (!allowsEmail) {
+      emailNotification = {
+        sent: false,
+        skipped: true,
+        reason: 'Recipient disabled email notifications in preferences.',
+      };
+    } else {
+      try {
+        emailNotification = await sendThoughtAnsweredEmail({
+          to: thought.email,
+          name: thought.name,
+          thoughtMessage: thought.message,
+          replyMessage: reply.message,
+          responderName,
+          thoughtId: thought._id,
+        });
+      } catch (emailErr) {
+        console.error('[Reply Email Notification Error]', emailErr.message);
+        emailNotification = { sent: false, skipped: false, error: emailErr.message };
+      }
     }
 
     await Promise.all([
       reply.populate('responder', 'name role avatar'),
-      thought.populate([
-        { path: 'user', select: 'name email role avatar' },
-        { path: 'assignedConsultant', select: 'name role avatar' },
-      ]),
+      thought.populate(THOUGHT_POPULATE_SPEC),
     ]);
 
     return sendResponse(res, 201, 'Reply submitted and thought marked as answered.', {

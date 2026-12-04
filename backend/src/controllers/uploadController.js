@@ -3,12 +3,15 @@ const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const ACTIVE_MARKUP_MIME_TYPES = new Set([
+const UNSAFE_INLINE_MIME_TYPES = new Set([
   'text/html',
   'image/svg+xml',
   'application/xhtml+xml',
   'text/xml',
   'application/xml',
+  'text/javascript',
+  'application/javascript',
+  'application/ecmascript',
 ]);
 
 const formatSizeLabel = (bytes) => {
@@ -32,10 +35,11 @@ const createUpload = async (req, res, next) => {
       .trim()
       .slice(0, 120);
 
+    const base64MarkerIndex = rawData.indexOf(';base64,');
     const base64Body = dataUrlMatch
       ? dataUrlMatch[2]
-      : rawData.includes(';base64,')
-        ? rawData.split(';base64,')[1]
+      : base64MarkerIndex !== -1
+        ? rawData.slice(base64MarkerIndex + 8)
         : rawData;
 
     const compactBase64 = base64Body.replace(/\s+/g, '');
@@ -96,14 +100,14 @@ const getUploadById = async (req, res, next) => {
       .split(';')[0]
       .trim()
       .toLowerCase();
-    const isActiveMarkup = ACTIVE_MARKUP_MIME_TYPES.has(baseMime);
+    const isUnsafeInline = UNSAFE_INLINE_MIME_TYPES.has(baseMime);
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=86400');
-    res.setHeader('Content-Type', isActiveMarkup ? 'application/octet-stream' : baseMime || 'application/octet-stream');
+    res.setHeader('Content-Type', isUnsafeInline ? 'application/octet-stream' : baseMime || 'application/octet-stream');
     res.setHeader(
       'Content-Disposition',
-      `${isActiveMarkup ? 'attachment' : 'inline'}; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`
+      `${isUnsafeInline ? 'attachment' : 'inline'}; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`
     );
 
     return res.send(doc.data);

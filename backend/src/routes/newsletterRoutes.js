@@ -1,7 +1,7 @@
 const express = require('express');
 const { subscribeNewsletter } = require('../controllers/newsletterController');
 const { newsletterLimiter } = require('../middleware/rateLimiters');
-const { newsletterRules } = require('../middleware/validate');
+const { newsletterRules } = require('../validators');
 
 const router = express.Router();
 

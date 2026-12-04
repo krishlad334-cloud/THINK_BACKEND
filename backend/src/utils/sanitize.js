@@ -9,11 +9,14 @@ const sanitizeStringArray = (arr, maxItems = 40, maxLen = 120, { unique = false 
   return result.slice(0, maxItems);
 };
 
+const UNSAFE_ATTACHMENT_URL_REGEX =
+  /^(?:javascript|vbscript):|^data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/javascript|application\/javascript)/i;
+
 const sanitizeAttachmentUrl = (rawUrl) => {
   if (typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim().slice(0, 500);
   if (!trimmed) return '';
-  if (/^(?:javascript|vbscript|data:text\/html):/i.test(trimmed)) {
+  if (UNSAFE_ATTACHMENT_URL_REGEX.test(trimmed)) {
     return '';
   }
   return trimmed;

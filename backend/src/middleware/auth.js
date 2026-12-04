@@ -2,14 +2,14 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { AppError } = require('./errorHandler');
 const {
-  extractSessionId,
+  extractHeaderSessionId,
   extractTabSecret,
   logSessionDebug,
   validateSessionAccess,
 } = require('../utils/sessionManager');
 
 const extractBearerToken = (req) => {
-  const authHeader = req.headers.authorization;
+  const authHeader = req.headers?.authorization;
   if (typeof authHeader !== 'string') return null;
   const match = authHeader.trim().match(/^Bearer\s+(\S+)$/i);
   return match ? match[1] : null;
@@ -38,7 +38,7 @@ const resolveAuthenticatedSession = async (req, token) => {
     });
   }
 
-  const headerSid = extractSessionId(req);
+  const headerSid = extractHeaderSessionId(req);
   const tabSecret = extractTabSecret(req);
   const validation = await validateSessionAccess({
     sid: decoded.sid,
@@ -49,7 +49,9 @@ const resolveAuthenticatedSession = async (req, token) => {
   });
 
   if (!validation.valid) {
-    throw new AppError(validation.message, 401, { code: validation.code });
+    throw new AppError(validation.message, validation.statusCode || 401, {
+      code: validation.code,
+    });
   }
 
   const user = await User.findById(decoded.id);
@@ -109,14 +111,18 @@ const optionalProtect = async (req, _res, next) => {
   }
 };
 
+const normalizeRoleAlias = (role) => (role === 'client' ? 'user' : role);
+
 const restrictTo = (...roles) => {
+  const normalizedAllowed = roles.map(normalizeRoleAlias);
   return (req, _res, next) => {
     if (!req.user) {
       return next(new AppError('Authentication required.', 401));
     }
 
-    const effectiveRole = req.user.role === 'client' ? 'user' : req.user.role;
-    const isAllowed = roles.includes(req.user.role) || roles.includes(effectiveRole);
+    const effectiveRole = normalizeRoleAlias(req.user.role);
+    const isAllowed =
+      roles.includes(req.user.role) || normalizedAllowed.includes(effectiveRole);
 
     if (!isAllowed) {
       return next(new AppError('You do not have permission to perform this action.', 403));

@@ -16,7 +16,7 @@ const {
   loginRules,
   updateProfileRules,
   resetPasswordRules,
-} = require('../middleware/validate');
+} = require('../validators');
 
 const router = express.Router();
 

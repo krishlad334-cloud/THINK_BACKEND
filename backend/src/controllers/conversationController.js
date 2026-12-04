@@ -13,6 +13,31 @@ const isConversationParticipant = (conversation, user) => {
   );
 };
 
+const notifyMessageRecipients = (conversation, sender, newMessage) => {
+  const thoughtId = conversation.thought?._id || conversation.thought || null;
+  const preview = newMessage.text ? newMessage.text.slice(0, 80) : 'Sent an attachment';
+  const targets = [];
+
+  if (conversation.client && !conversation.client.equals(sender._id)) {
+    targets.push({ recipient: conversation.client, recipientRole: 'client' });
+  }
+  if (conversation.consultant && !conversation.consultant.equals(sender._id)) {
+    targets.push({ recipient: conversation.consultant, recipientRole: 'consultant' });
+  }
+
+  targets.forEach(({ recipient, recipientRole }) => {
+    Notification.create({
+      recipient,
+      recipientRole,
+      title: `New Message from ${sender.name}`,
+      message: preview,
+      type: 'new_message',
+      thought: thoughtId,
+      conversation: conversation._id,
+    }).catch((err) => console.warn('[Notification Error]', err.message));
+  });
+};
+
 const getConversations = async (req, res, next) => {
   try {
     const query =
@@ -60,24 +85,7 @@ const sendMessage = async (req, res, next) => {
     ).populate('thought', 'title category status urgency');
 
     const savedMsg = updatedConversation.messages[updatedConversation.messages.length - 1];
-    const isSenderClient =
-      updatedConversation.client && updatedConversation.client.equals(req.user._id);
-    const recipientId = isSenderClient
-      ? updatedConversation.consultant
-      : updatedConversation.client;
-    const recipientRole = isSenderClient ? 'consultant' : 'client';
-
-    if (recipientId) {
-      Notification.create({
-        recipient: recipientId,
-        recipientRole,
-        title: `New Message from ${req.user.name}`,
-        message: newMessage.text ? newMessage.text.slice(0, 80) : 'Sent an attachment',
-        type: 'new_message',
-        thought: updatedConversation.thought,
-        conversation: updatedConversation._id,
-      }).catch((err) => console.warn('[Notification Error]', err.message));
-    }
+    notifyMessageRecipients(updatedConversation, req.user, newMessage);
 
     return sendResponse(res, 201, 'Message sent.', {
       message: savedMsg,
@@ -103,8 +111,9 @@ const markConversationRead = async (req, res, next) => {
       (msg) => msg.sender && !msg.sender.equals(req.user._id) && !msg.isRead
     ).length;
 
+    let modifiedCount = 0;
     if (unreadCount > 0) {
-      await Conversation.updateOne(
+      const updateResult = await Conversation.updateOne(
         { _id: conversation._id },
         { $set: { 'messages.$[m].isRead': true } },
         {
@@ -116,10 +125,11 @@ const markConversationRead = async (req, res, next) => {
           ],
         }
       );
+      modifiedCount = updateResult?.modifiedCount ?? unreadCount;
     }
 
     return sendResponse(res, 200, 'Conversation marked as read.', {
-      updatedCount: unreadCount,
+      updatedCount: modifiedCount,
     });
   } catch (err) {
     return next(err);

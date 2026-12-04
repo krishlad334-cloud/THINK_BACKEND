@@ -5,7 +5,7 @@ const {
   markAllNotificationsRead,
 } = require('../controllers/notificationController');
 const { protect } = require('../middleware/auth');
-const { idParamRule } = require('../middleware/validate');
+const { idParamRule } = require('../validators');
 
 const router = express.Router();
 

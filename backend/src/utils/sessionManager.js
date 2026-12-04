@@ -71,8 +71,24 @@ const parseDurationMs = (rawValue, fallbackMs = DEFAULT_SESSION_TTL_MS) => {
   return Math.max(60 * 1000, Math.round(amount * (multipliers[unit] || 1000)));
 };
 
+const validateTabSecret = (tabSecret) => {
+  const cleanSecret = String(tabSecret || '').trim();
+  if (cleanSecret && (cleanSecret.length < 16 || cleanSecret.length > 256)) {
+    return {
+      valid: false,
+      cleanSecret,
+      error: {
+        statusCode: 400,
+        code: 'INVALID_TAB_SECRET',
+        message: 'Invalid browser tab session token.',
+      },
+    };
+  }
+  return { valid: true, cleanSecret, error: null };
+};
+
 const extractTabSecret = (req) => {
-  const headerVal = req.headers['x-tab-secret'];
+  const headerVal = req.headers?.['x-tab-secret'];
   if (typeof headerVal === 'string' && headerVal.trim()) {
     return headerVal.trim();
   }
@@ -83,32 +99,29 @@ const extractTabSecret = (req) => {
   return null;
 };
 
-const extractSessionId = (req) => {
-  const headerVal = req.headers['x-session-id'];
-  if (typeof headerVal === 'string' && headerVal.trim()) {
-    return headerVal.trim();
+const extractHeaderSessionId = (req) => {
+  const headerVal = req.headers?.['x-session-id'];
+  return typeof headerVal === 'string' && headerVal.trim() ? headerVal.trim() : null;
+};
+
+const extractSessionId = (req, { preferExplicit = false } = {}) => {
+  const headerVal = extractHeaderSessionId(req);
+  const queryVal = typeof req.query?.sid === 'string' && req.query.sid.trim() ? req.query.sid.trim() : null;
+  const bodyVal =
+    req.body && typeof req.body === 'object' && typeof req.body.sid === 'string' && req.body.sid.trim()
+      ? req.body.sid.trim()
+      : null;
+
+  if (preferExplicit) {
+    return queryVal || bodyVal || headerVal || null;
   }
-  const queryVal = req.query?.sid;
-  if (typeof queryVal === 'string' && queryVal.trim()) {
-    return queryVal.trim();
-  }
-  const bodyVal = req.body && typeof req.body === 'object' ? req.body.sid : null;
-  if (typeof bodyVal === 'string' && bodyVal.trim()) {
-    return bodyVal.trim();
-  }
-  return null;
+  return headerVal || queryVal || bodyVal || null;
 };
 
 const createAuthSession = async ({ userId, req, tabSecret }) => {
-  const cleanSecret = String(tabSecret || '').trim();
-  if (cleanSecret && (cleanSecret.length < 16 || cleanSecret.length > 256)) {
-    return {
-      error: {
-        statusCode: 400,
-        code: 'INVALID_TAB_SECRET',
-        message: 'Invalid browser tab session token.',
-      },
-    };
+  const secretCheck = validateTabSecret(tabSecret);
+  if (!secretCheck.valid) {
+    return { error: secretCheck.error };
   }
 
   const sid = generateSessionId();
@@ -117,7 +130,7 @@ const createAuthSession = async ({ userId, req, tabSecret }) => {
     DEFAULT_SESSION_TTL_MS
   );
   const expiresAt = new Date(Date.now() + ttlMs);
-  const tabSecretHash = cleanSecret ? hashTabSecret(cleanSecret) : null;
+  const tabSecretHash = secretCheck.cleanSecret ? hashTabSecret(secretCheck.cleanSecret) : null;
 
   const session = await AuthSession.create({
     sid,
@@ -126,7 +139,7 @@ const createAuthSession = async ({ userId, req, tabSecret }) => {
     tabBound: Boolean(tabSecretHash),
     isActive: true,
     lastActivityAt: new Date(),
-    userAgent: String(req.headers['user-agent'] || '').slice(0, 512),
+    userAgent: String(req.headers?.['user-agent'] || '').slice(0, 512),
     createdIp: String(req.ip || req.socket?.remoteAddress || '').slice(0, 120),
     expiresAt,
   });
@@ -288,15 +301,34 @@ const revokeAuthSession = async (sessionOrSid, reason = 'manual_logout') => {
   return updated;
 };
 
+const revokeAllUserSessions = async (userId, reason = 'password_reset') => {
+  if (!userId) return 0;
+  const cleanReason = String(reason || 'password_reset').trim().slice(0, 80);
+  const result = await AuthSession.updateMany(
+    { user: userId, isActive: true },
+    {
+      $set: {
+        isActive: false,
+        revokedAt: new Date(),
+        revokedReason: cleanReason,
+      },
+    }
+  );
+  return result.modifiedCount || 0;
+};
+
 module.exports = {
   maskId,
   logSessionDebug,
   hashTabSecret,
   generateSessionId,
   parseDurationMs,
+  validateTabSecret,
   extractTabSecret,
+  extractHeaderSessionId,
   extractSessionId,
   createAuthSession,
   validateSessionAccess,
   revokeAuthSession,
+  revokeAllUserSessions,
 };

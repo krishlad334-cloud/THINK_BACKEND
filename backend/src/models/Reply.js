@@ -8,7 +8,6 @@ const replySchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Thought',
       required: [true, 'Thought reference is required'],
-      index: true,
     },
     responder: {
       type: mongoose.Schema.Types.ObjectId,

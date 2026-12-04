@@ -2,21 +2,38 @@ const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 
-const buildUserNotificationFilter = (user) => {
-  const matchingRoles = user.role === 'user' || user.role === 'client' ? ['user', 'client'] : [user.role];
-  return {
-    $or: [
-      { recipient: user._id },
-      { recipient: null, recipientRole: { $in: matchingRoles } },
-    ],
-  };
+const resolveMatchingRoles = (user) =>
+  user.role === 'user' || user.role === 'client' ? ['user', 'client'] : [user.role];
+
+const buildUserNotificationFilter = (user) => ({
+  $or: [
+    { recipient: user._id },
+    { recipient: null, recipientRole: { $in: resolveMatchingRoles(user) } },
+  ],
+});
+
+const serializeNotificationForUser = (doc, userId) => {
+  const json = typeof doc.toJSON === 'function' ? doc.toJSON() : { ...doc };
+  delete json.readBy;
+
+  if (!doc.recipient) {
+    const hasRead =
+      Boolean(doc.isRead) ||
+      (Array.isArray(doc.readBy) &&
+        doc.readBy.some((readerId) => String(readerId) === String(userId)));
+    json.isRead = hasRead;
+  }
+
+  return json;
 };
 
 const getNotifications = async (req, res, next) => {
   try {
-    const notifications = await Notification.find(buildUserNotificationFilter(req.user))
+    const docs = await Notification.find(buildUserNotificationFilter(req.user))
       .sort({ createdAt: -1 })
       .limit(50);
+
+    const notifications = docs.map((doc) => serializeNotificationForUser(doc, req.user._id));
 
     return sendResponse(res, 200, 'Notifications fetched successfully.', {
       notifications,
@@ -28,18 +45,25 @@ const getNotifications = async (req, res, next) => {
 
 const markNotificationRead = async (req, res, next) => {
   try {
-    const notification = await Notification.findOneAndUpdate(
-      { _id: req.params.id, ...buildUserNotificationFilter(req.user) },
-      { $set: { isRead: true } },
-      { returnDocument: 'after' }
-    );
+    const existing = await Notification.findOne({
+      _id: req.params.id,
+      ...buildUserNotificationFilter(req.user),
+    });
 
-    if (!notification) {
+    if (!existing) {
       return next(new AppError('Notification not found.', 404));
     }
 
+    const updateOp = existing.recipient
+      ? { $set: { isRead: true } }
+      : { $addToSet: { readBy: req.user._id } };
+
+    const updated = await Notification.findByIdAndUpdate(existing._id, updateOp, {
+      returnDocument: 'after',
+    });
+
     return sendResponse(res, 200, 'Notification marked as read.', {
-      notification,
+      notification: serializeNotificationForUser(updated, req.user._id),
     });
   } catch (err) {
     return next(err);
@@ -48,13 +72,26 @@ const markNotificationRead = async (req, res, next) => {
 
 const markAllNotificationsRead = async (req, res, next) => {
   try {
-    const result = await Notification.updateMany(
-      { ...buildUserNotificationFilter(req.user), isRead: false },
-      { $set: { isRead: true } }
-    );
+    const matchingRoles = resolveMatchingRoles(req.user);
+
+    const [personalResult, broadcastResult] = await Promise.all([
+      Notification.updateMany(
+        { recipient: req.user._id, isRead: false },
+        { $set: { isRead: true } }
+      ),
+      Notification.updateMany(
+        {
+          recipient: null,
+          recipientRole: { $in: matchingRoles },
+          isRead: false,
+          readBy: { $ne: req.user._id },
+        },
+        { $addToSet: { readBy: req.user._id } }
+      ),
+    ]);
 
     return sendResponse(res, 200, 'All notifications marked as read.', {
-      modifiedCount: result.modifiedCount,
+      modifiedCount: (personalResult.modifiedCount || 0) + (broadcastResult.modifiedCount || 0),
     });
   } catch (err) {
     return next(err);
