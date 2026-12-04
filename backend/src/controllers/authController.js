@@ -1,13 +1,24 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const AuthSession = require('../models/AuthSession');
 const Conversation = require('../models/Conversation');
 const Thought = require('../models/Thought');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sanitizeStringArray } = require('../utils/sanitize');
+const { extractBearerToken } = require('../middleware/auth');
+const {
+  createAuthSession,
+  extractSessionId,
+  extractTabSecret,
+  hashTabSecret,
+  logSessionDebug,
+  revokeAuthSession,
+  validateSessionAccess,
+} = require('../utils/sessionManager');
 
-const signToken = (userId, role) => {
-  return jwt.sign({ id: userId, role }, process.env.JWT_SECRET, {
+const signToken = (userId, role, sid) => {
+  return jwt.sign({ id: userId, role, sid }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
   });
 };
@@ -178,10 +189,30 @@ const register = async (req, res, next) => {
     }
 
     const user = await User.create(userPayload);
-    const token = signToken(user._id, user.role);
+    const tabSecret = extractTabSecret(req);
+    const createdSession = await createAuthSession({
+      userId: user._id,
+      req,
+      tabSecret,
+    });
+    if (createdSession.error) {
+      await User.findByIdAndDelete(user._id).catch(() => {});
+      return next(
+        new AppError(createdSession.error.message, createdSession.error.statusCode, {
+          code: createdSession.error.code,
+        })
+      );
+    }
+
+    const token = signToken(user._id, user.role, createdSession.sid);
 
     return sendResponse(res, 201, 'Account registered successfully.', {
       token,
+      session: {
+        sid: createdSession.sid,
+        expiresAt: createdSession.expiresAt,
+        tabBound: Boolean(tabSecret),
+      },
       user: user.toJSON(),
     });
   } catch (err) {
@@ -216,10 +247,29 @@ const login = async (req, res, next) => {
       return next(new AppError('Invalid credentials. Please check your email/mobile and password.', 401));
     }
 
-    const token = signToken(user._id, user.role);
+    const tabSecret = extractTabSecret(req);
+    const createdSession = await createAuthSession({
+      userId: user._id,
+      req,
+      tabSecret,
+    });
+    if (createdSession.error) {
+      return next(
+        new AppError(createdSession.error.message, createdSession.error.statusCode, {
+          code: createdSession.error.code,
+        })
+      );
+    }
+
+    const token = signToken(user._id, user.role, createdSession.sid);
 
     return sendResponse(res, 200, 'Logged in successfully.', {
       token,
+      session: {
+        sid: createdSession.sid,
+        expiresAt: createdSession.expiresAt,
+        tabBound: Boolean(tabSecret),
+      },
       user: user.toJSON(),
     });
   } catch (err) {
@@ -466,6 +516,130 @@ const getConsultants = async (_req, res, next) => {
   }
 };
 
+const verifySession = async (req, res, next) => {
+  try {
+    const sid = extractSessionId(req);
+    const tabSecret = extractTabSecret(req);
+    const bearerToken = extractBearerToken(req) || req.body?.token;
+
+    let decoded = null;
+    if (bearerToken && process.env.JWT_SECRET) {
+      try {
+        decoded = jwt.verify(String(bearerToken).trim(), process.env.JWT_SECRET);
+      } catch (jwtErr) {
+        logSessionDebug(
+          'VERIFY_JWT_FAILED',
+          { sid, error: jwtErr.message },
+          { isFailure: true }
+        );
+        return res.status(401).json({
+          success: false,
+          message: 'Your session token has expired or is invalid. Please sign in again.',
+          data: { valid: false, code: 'JWT_INVALID' },
+        });
+      }
+    }
+
+    const result = await validateSessionAccess({
+      sid: sid || decoded?.sid,
+      tabSecret,
+      decoded,
+      touchActivity: false,
+    });
+
+    if (!result.valid) {
+      return res.status(result.statusCode).json({
+        success: false,
+        message: result.message,
+        data: { valid: false, code: result.code },
+      });
+    }
+
+    return sendResponse(res, 200, 'Session verified for this browser tab.', {
+      valid: true,
+      code: result.code,
+      sid: result.session.sid,
+      tabBound: result.session.tabBound,
+      expiresAt: result.session.expiresAt,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const logoutSession = async (req, res, next) => {
+  try {
+    let parsedBody = req.body;
+    if (typeof req.body === 'string' && req.body.trim()) {
+      try {
+        parsedBody = JSON.parse(req.body);
+      } catch {
+        parsedBody = {};
+      }
+    }
+    const bodyObj = parsedBody && typeof parsedBody === 'object' ? parsedBody : {};
+
+    const rawToken =
+      extractBearerToken(req) || (typeof bodyObj.token === 'string' ? bodyObj.token.trim() : null);
+    const tabSecret =
+      extractTabSecret(req) ||
+      (typeof bodyObj.tabSecret === 'string' ? bodyObj.tabSecret.trim() : null);
+    const providedSid =
+      extractSessionId(req) || (typeof bodyObj.sid === 'string' ? bodyObj.sid.trim() : null);
+    const reason = typeof bodyObj.reason === 'string' ? bodyObj.reason : 'manual_logout';
+
+    let decoded = null;
+    if (rawToken && process.env.JWT_SECRET) {
+      try {
+        decoded = jwt.verify(rawToken, process.env.JWT_SECRET, { ignoreExpiration: true });
+      } catch {
+        decoded = null;
+      }
+    }
+
+    const targetSid = providedSid || decoded?.sid;
+    if (!targetSid) {
+      return sendResponse(res, 200, 'Logged out.', { revoked: false, reason });
+    }
+
+    const session = await AuthSession.findOne({ sid: targetSid });
+    if (!session) {
+      return sendResponse(res, 200, 'Session already cleared.', { revoked: false, reason });
+    }
+
+    const tokenMatchesSession =
+      decoded && decoded.sid === session.sid && String(decoded.id) === String(session.user);
+    const tabSecretMatches =
+      Boolean(session.tabSecretHash) &&
+      Boolean(tabSecret) &&
+      hashTabSecret(tabSecret) === session.tabSecretHash;
+
+    // Prevent unauthenticated revocation by an attacker who only copied ?sid= from URL
+    if (!tokenMatchesSession && !tabSecretMatches) {
+      logSessionDebug(
+        'LOGOUT_UNAUTHORIZED_REVOCATION_BLOCKED',
+        { sid: targetSid },
+        { isFailure: true }
+      );
+      return next(
+        new AppError('Cannot revoke session without valid credentials.', 403, {
+          code: 'UNAUTHORIZED_LOGOUT',
+        })
+      );
+    }
+
+    await revokeAuthSession(session, reason);
+
+    return sendResponse(res, 200, 'Logged out successfully.', {
+      revoked: true,
+      sid: session.sid,
+      reason,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
 module.exports = {
   register,
   login,
@@ -473,4 +647,6 @@ module.exports = {
   getMe,
   updateMe,
   getConsultants,
+  verifySession,
+  logoutSession,
 };

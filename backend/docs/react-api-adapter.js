@@ -55,6 +55,47 @@ const API_BASE_URL =
   normalizeApiBaseUrl(import.meta.env?.VITE_API_URL) || getDefaultApiBaseUrl();
 const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 const TOKEN_STORAGE_KEY = 'overthink_jwt_token';
+const TAB_SECRET_KEY = 'overthink_tab_secret';
+const TAB_SESSION_ID_KEY = 'overthink_session_id';
+
+const generateRandomHex = (bytes = 24) => {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const arr = new Uint8Array(bytes);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, '0');
+};
+
+export const getTabSecret = () => {
+  try {
+    let secret = sessionStorage.getItem(TAB_SECRET_KEY);
+    if (!secret) {
+      secret = generateRandomHex(24);
+      sessionStorage.setItem(TAB_SECRET_KEY, secret);
+    }
+    return secret;
+  } catch (_err) {
+    return null;
+  }
+};
+
+export const getSessionId = () => {
+  try {
+    return sessionStorage.getItem(TAB_SESSION_ID_KEY);
+  } catch (_err) {
+    return null;
+  }
+};
+
+export const setSessionId = (sid) => {
+  try {
+    if (sid) sessionStorage.setItem(TAB_SESSION_ID_KEY, sid);
+    else sessionStorage.removeItem(TAB_SESSION_ID_KEY);
+  } catch (_err) {
+    // Ignore storage errors in restricted WebViews
+  }
+};
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -86,16 +127,31 @@ export const resolveAssetUrl = (pathOrUrl = '') => {
 
 export const getAuthToken = () => {
   try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY);
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY);
   } catch (_err) {
     return null;
   }
 };
 
-export const setAuthToken = (token) => {
+export const setAuthToken = (token, sid = null) => {
   try {
-    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    if (token) {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+      if (sid) sessionStorage.setItem(TAB_SESSION_ID_KEY, sid);
+    } else {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(TAB_SESSION_ID_KEY);
+    }
   } catch (_err) {
     // Ignore storage errors in restricted WebViews
   }
@@ -103,11 +159,19 @@ export const setAuthToken = (token) => {
 
 export async function apiRequest(endpoint, options = {}) {
   const token = getAuthToken();
+  const tabSecret = getTabSecret();
+  const sid = getSessionId();
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
   };
 
+  if (tabSecret && !headers['X-Tab-Secret']) {
+    headers['X-Tab-Secret'] = tabSecret;
+  }
+  if (sid && !headers['X-Session-Id']) {
+    headers['X-Session-Id'] = sid;
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -176,17 +240,33 @@ export const overthinkApi = {
   health: () => apiRequest('/health'),
   register: async (body) => {
     const res = await apiRequest('/auth/register', { method: 'POST', body: JSON.stringify(body) });
-    if (res.data?.token) setAuthToken(res.data.token);
+    if (res.data?.token) setAuthToken(res.data.token, res.data?.session?.sid || null);
     return res;
   },
   login: async (body) => {
     const res = await apiRequest('/auth/login', { method: 'POST', body: JSON.stringify(body) });
-    if (res.data?.token) setAuthToken(res.data.token);
+    if (res.data?.token) setAuthToken(res.data.token, res.data?.session?.sid || null);
     return res;
   },
+  verifySession: (sid) =>
+    apiRequest(`/auth/session/verify${sid ? `?sid=${encodeURIComponent(sid)}` : ''}`, {
+      method: 'POST',
+      body: JSON.stringify({ sid: sid || getSessionId() }),
+    }),
   resetPassword: (body) =>
     apiRequest('/auth/reset-password', { method: 'POST', body: JSON.stringify(body) }),
-  logout: () => setAuthToken(null),
+  logout: async (reason = 'manual_logout') => {
+    const token = getAuthToken();
+    const sid = getSessionId();
+    const tabSecret = getTabSecret();
+    setAuthToken(null);
+    if (token || sid) {
+      await apiRequest('/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify({ token, sid, tabSecret, reason }),
+      }).catch(() => {});
+    }
+  },
   getMe: () => apiRequest('/auth/me'),
   updateMe: (body) => apiRequest('/auth/me', { method: 'PATCH', body: JSON.stringify(body) }),
   getConsultants: () => apiRequest('/auth/consultants'),

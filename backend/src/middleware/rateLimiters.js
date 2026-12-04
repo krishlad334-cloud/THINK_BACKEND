@@ -27,6 +27,12 @@ const authLimiter = buildRateLimiter({
   message: 'Too many authentication attempts. Please try again in 15 minutes.',
 });
 
+const sessionCheckLimiter = buildRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 200,
+  message: 'Too many session verification requests. Please try again shortly.',
+});
+
 const thoughtSubmitLimiter = buildRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 15,
@@ -42,6 +48,7 @@ const newsletterLimiter = buildRateLimiter({
 module.exports = {
   apiLimiter,
   authLimiter,
+  sessionCheckLimiter,
   thoughtSubmitLimiter,
   newsletterLimiter,
 };

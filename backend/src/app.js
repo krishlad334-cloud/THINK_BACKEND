@@ -104,7 +104,14 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'Accept',
+    'X-Requested-With',
+    'X-Tab-Secret',
+    'X-Session-Id',
+  ],
   optionsSuccessStatus: 204,
 };
 
@@ -222,6 +229,7 @@ app.options('*', cors(corsOptions));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.text({ type: 'text/plain', limit: '32kb' }));
 
 app.get('/health', lightweightHealthHandler);
 app.get('/api/health', apiHealthHandler);
