@@ -26,7 +26,7 @@ const createUpload = async (req, res, next) => {
       return next(new AppError('File content is required.', 400));
     }
 
-    const dataUrlMatch = rawData.match(/^data:([^;]+);base64,(.*)$/is);
+    const dataUrlMatch = rawData.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,(.*)$/is);
     const inferredMime = dataUrlMatch ? dataUrlMatch[1].trim() : '';
     const mimeType = String(req.body.mimeType || inferredMime || 'application/octet-stream')
       .trim()

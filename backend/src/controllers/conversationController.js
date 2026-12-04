@@ -57,7 +57,7 @@ const sendMessage = async (req, res, next) => {
       conversation._id,
       { $push: { messages: newMessage } },
       { returnDocument: 'after', runValidators: true }
-    );
+    ).populate('thought', 'title category status urgency');
 
     const savedMsg = updatedConversation.messages[updatedConversation.messages.length - 1];
     const isSenderClient =

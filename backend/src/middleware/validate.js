@@ -139,42 +139,42 @@ const updateProfileRules = [
     }),
   avatarFieldRule(),
   body('headline')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 140 })
     .withMessage('Headline cannot exceed 140 characters'),
   body('bio')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 1000 })
     .withMessage('Bio cannot exceed 1000 characters'),
   body('location')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 120 })
     .withMessage('Location cannot exceed 120 characters'),
   body('responseTime')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 60 })
     .withMessage('Response time cannot exceed 60 characters'),
   body('hourlyRate')
-    .optional()
+    .optional({ values: 'null' })
     .custom((val) => {
-      if (val === '' || val === null || val === undefined) return true;
+      if (val === '' || val === null || val === undefined || val === 'null') return true;
       const num = Number(val);
       if (Number.isNaN(num) || num < 0 || num > 100000) {
         throw new Error('Hourly rate must be a valid non-negative amount');
       }
       return true;
     }),
-  body('skills').optional().isArray().withMessage('Skills must be an array'),
-  body('services').optional().isArray().withMessage('Services must be an array'),
-  body('experience').optional().isArray().withMessage('Experience must be an array'),
-  body('education').optional().isArray().withMessage('Education must be an array'),
-  body('certifications').optional().isArray().withMessage('Certifications must be an array'),
-  body('portfolio').optional().isArray().withMessage('Portfolio must be an array'),
-  body('preferences').optional().isObject().withMessage('Preferences must be an object'),
+  body('skills').optional({ values: 'null' }).isArray().withMessage('Skills must be an array'),
+  body('services').optional({ values: 'null' }).isArray().withMessage('Services must be an array'),
+  body('experience').optional({ values: 'null' }).isArray().withMessage('Experience must be an array'),
+  body('education').optional({ values: 'null' }).isArray().withMessage('Education must be an array'),
+  body('certifications').optional({ values: 'null' }).isArray().withMessage('Certifications must be an array'),
+  body('portfolio').optional({ values: 'null' }).isArray().withMessage('Portfolio must be an array'),
+  body('preferences').optional({ values: 'null' }).isObject().withMessage('Preferences must be an object'),
   body('resumeProfile')
     .optional({ nullable: true })
     .custom((val) => {
@@ -182,15 +182,15 @@ const updateProfileRules = [
       throw new Error('resumeProfile must be an object or null');
     }),
   body('role')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .toLowerCase()
     .isIn(USER_ROLES)
     .withMessage(`Role must be one of: ${USER_ROLES.join(', ')}`),
-  body('isVerified').optional().isBoolean().withMessage('isVerified must be a boolean'),
-  body('assessmentPassed').optional().isBoolean().withMessage('assessmentPassed must be a boolean'),
+  body('isVerified').optional({ values: 'null' }).isBoolean().withMessage('isVerified must be a boolean'),
+  body('assessmentPassed').optional({ values: 'null' }).isBoolean().withMessage('assessmentPassed must be a boolean'),
   body('assessmentScore')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .trim()
     .isLength({ max: 50 })
@@ -240,12 +240,12 @@ const createThoughtRules = [
     .withMessage('Please provide a valid email address')
     .toLowerCase(),
   body('title')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 200 })
     .withMessage('Title cannot exceed 200 characters'),
   body('description')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 3000 })
     .withMessage('Description cannot exceed 3000 characters'),
@@ -267,23 +267,23 @@ const createThoughtRules = [
       return title && desc ? `${title}\n\n${desc}` : title || desc;
     }),
   body('category')
-    .optional()
+    .optional({ values: 'null' })
     .customSanitizer(normalizeCategory)
     .isIn(THOUGHT_CATEGORIES)
     .withMessage(`Category must be one of: ${THOUGHT_CATEGORIES.join(', ')}`),
   body('solverType')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .toLowerCase()
     .isIn(SOLVER_TYPES)
     .withMessage(`Solver type must be one of: ${SOLVER_TYPES.join(', ')}`),
   body('urgency')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isIn(URGENCY_LEVELS)
     .withMessage(`Urgency must be one of: ${URGENCY_LEVELS.join(', ')}`),
   body('attachments')
-    .optional()
+    .optional({ values: 'null' })
     .isArray()
     .withMessage('attachments must be an array'),
   handleValidation,
@@ -356,12 +356,12 @@ const createReplyRules = [
     .isLength({ min: 2, max: 5000 })
     .withMessage('Reply must be between 2 and 5000 characters'),
   body('responderType')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isIn(RESPONDER_TYPES)
     .withMessage(`Responder type must be one of: ${RESPONDER_TYPES.join(', ')}`),
   body('actionChecklist')
-    .optional()
+    .optional({ values: 'null' })
     .isArray()
     .withMessage('actionChecklist must be an array of strings'),
   handleValidation,
@@ -382,7 +382,7 @@ const sendMessageRules = [
       return true;
     }),
   body('attachments')
-    .optional()
+    .optional({ values: 'null' })
     .isArray()
     .withMessage('attachments must be an array'),
   handleValidation,
@@ -397,7 +397,7 @@ const newsletterRules = [
     .withMessage('Please provide a valid email address')
     .toLowerCase(),
   body('source')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .isLength({ max: 50 })
     .withMessage('Source cannot exceed 50 characters'),
@@ -406,13 +406,13 @@ const newsletterRules = [
 
 const createUploadRules = [
   body('name')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .trim()
     .isLength({ max: 255 })
     .withMessage('File name cannot exceed 255 characters'),
   body('mimeType')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .trim()
     .isLength({ max: 120 })
@@ -449,38 +449,44 @@ const applyJobRules = [
     .withMessage('Please provide a valid email address')
     .toLowerCase(),
   body('coverNote')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .isLength({ max: 3000 })
     .withMessage('Cover note cannot exceed 3000 characters'),
   body('yearsExp')
-    .optional()
-    .isFloat({ min: 0, max: 80 })
-    .withMessage('yearsExp must be a non-negative number'),
+    .optional({ values: 'null' })
+    .custom((val) => {
+      if (val === '' || val === null || val === undefined) return true;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num < 0 || num > 80) {
+        throw new Error('yearsExp must be a non-negative number');
+      }
+      return true;
+    }),
   handleValidation,
 ];
 
 const startCallRules = [
   body('callType')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .toLowerCase()
     .isIn(['audio', 'video'])
     .withMessage('callType must be audio or video'),
   body('thoughtId')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .trim()
     .isLength({ max: 120 })
     .withMessage('thoughtId cannot exceed 120 characters'),
   body('participantName')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .trim()
     .isLength({ max: 120 })
     .withMessage('participantName cannot exceed 120 characters'),
   body('participantAvatar')
-    .optional()
+    .optional({ values: 'null' })
     .isString()
     .isLength({ max: 1000000 })
     .withMessage('participantAvatar exceeds maximum length'),
@@ -490,7 +496,7 @@ const startCallRules = [
 const endCallRules = [
   param('id').isMongoId().withMessage('Invalid id format'),
   body('durationSeconds')
-    .optional()
+    .optional({ values: 'null' })
     .isFloat({ min: 0, max: 86400 })
     .withMessage('durationSeconds must be a non-negative number'),
   handleValidation,

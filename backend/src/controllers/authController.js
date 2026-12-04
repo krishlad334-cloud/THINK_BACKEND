@@ -158,7 +158,10 @@ const register = async (req, res, next) => {
       headline: headline ? String(headline).trim() : '',
       bio: bio ? String(bio).trim() : '',
       location: location ? String(location).trim() : '',
-      hourlyRate: hourlyRate !== undefined && hourlyRate !== null ? String(hourlyRate).trim() : '',
+      hourlyRate:
+        hourlyRate !== undefined && hourlyRate !== null && String(hourlyRate).trim() !== 'null'
+          ? String(hourlyRate).trim()
+          : '',
       responseTime: responseTime ? String(responseTime).trim() : '',
       skills: sanitizeStringArray(skills),
       services: sanitizeServices(services, numericRate),
@@ -320,8 +323,9 @@ const updateMe = async (req, res, next) => {
       setUpdates.location = String(req.body.location || '').trim();
     }
     if (req.body.hourlyRate !== undefined) {
+      const rawRate = req.body.hourlyRate;
       setUpdates.hourlyRate =
-        req.body.hourlyRate === null ? '' : String(req.body.hourlyRate).trim();
+        rawRate === null || String(rawRate).trim() === 'null' ? '' : String(rawRate).trim();
     }
     if (req.body.responseTime !== undefined) {
       setUpdates.responseTime = String(req.body.responseTime || '').trim();

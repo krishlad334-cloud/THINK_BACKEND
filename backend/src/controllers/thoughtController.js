@@ -218,22 +218,36 @@ const acceptThought = async (req, res, next) => {
       return next(new AppError('This OverThink has already been claimed by another consultant.', 409));
     }
 
+    let clientUser = claimedThought.user;
+    if (!clientUser && claimedThought.email) {
+      clientUser = await User.findOne({ email: claimedThought.email.toLowerCase() }).select(
+        'name email role avatar'
+      );
+      if (clientUser) {
+        await Thought.updateOne(
+          { _id: claimedThought._id, user: null },
+          { $set: { user: clientUser._id } }
+        );
+        claimedThought.user = clientUser;
+      }
+    }
+
     let conversation;
     try {
       conversation = await Conversation.create({
         thought: claimedThought._id,
-        client: claimedThought.user ? claimedThought.user._id : null,
+        client: clientUser ? clientUser._id : null,
         clientName: claimedThought.name,
-        clientAvatar: claimedThought.user?.avatar || '',
+        clientAvatar: clientUser?.avatar || '',
         consultant: req.user._id,
         consultantName: req.user.name,
         consultantAvatar: req.user.avatar || '',
         status: 'accepted',
         messages: [
           {
-            sender: claimedThought.user ? claimedThought.user._id : null,
+            sender: clientUser ? clientUser._id : null,
             senderName: claimedThought.name,
-            senderAvatar: claimedThought.user?.avatar || '',
+            senderAvatar: clientUser?.avatar || '',
             senderRole: 'client',
             isProblemPost: true,
             problemTitle: claimedThought.title || claimedThought.message.slice(0, 80),
