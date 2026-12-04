@@ -5,6 +5,11 @@ const User = require('../models/User');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sanitizeStringArray, sanitizeTags, sanitizeAttachments } = require('../utils/sanitize');
+const {
+  conversationRoom,
+  emitToUser,
+  joinRoomForUserSockets,
+} = require('../realtime/ioRegistry');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -310,6 +315,13 @@ const acceptThought = async (req, res, next) => {
       claimedThought.populate(THOUGHT_POPULATE_SPEC),
       conversation.populate('thought', 'title category status urgency'),
     ]);
+
+    const roomName = conversationRoom(conversation._id);
+    joinRoomForUserSockets(req.user._id, roomName);
+    if (conversation.client) {
+      joinRoomForUserSockets(conversation.client, roomName);
+      emitToUser(conversation.client, 'conversation:created', { conversation });
+    }
 
     return sendResponse(res, 201, 'OverThink accepted and consultation room created.', {
       thought: claimedThought,

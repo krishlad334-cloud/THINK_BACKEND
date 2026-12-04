@@ -13,6 +13,7 @@ const {
   sanitizePortfolio,
 } = require('../utils/profileSanitizers');
 const { extractBearerToken } = require('../middleware/auth');
+const { disconnectSocketsBySid, disconnectSocketsByUser } = require('../realtime/ioRegistry');
 const {
   createAuthSession,
   extractSessionId,
@@ -233,6 +234,7 @@ const resetPassword = async (req, res, next) => {
     user.password = newPassword;
     await user.save();
     await revokeAllUserSessions(user._id, 'password_reset');
+    disconnectSocketsByUser(user._id, 'password_reset');
 
     return sendResponse(
       res,
@@ -595,6 +597,7 @@ const logoutSession = async (req, res, next) => {
     }
 
     await revokeAuthSession(session, reason);
+    disconnectSocketsBySid(session.sid, reason);
 
     return sendResponse(res, 200, 'Logged out successfully.', {
       revoked: true,

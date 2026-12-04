@@ -319,13 +319,37 @@ export const overthinkApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getCalls: () => apiRequest('/calls'),
+  getCalls: (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return apiRequest(`/calls${q ? `?${q}` : ''}`);
+  },
+  getIceServers: () => apiRequest('/calls/ice-servers'),
+  getActiveCall: () => apiRequest('/calls/active'),
+  getCallPresence: (userId) => apiRequest(`/calls/presence/${encodeURIComponent(userId)}`),
+  getCallById: (callId) => apiRequest(`/calls/${encodeURIComponent(callId)}`),
+  initiateCall: (body) =>
+    apiRequest('/calls/initiate', { method: 'POST', body: JSON.stringify(body) }),
   startCall: (body) => apiRequest('/calls', { method: 'POST', body: JSON.stringify(body) }),
+  acceptCall: (callId) =>
+    apiRequest(`/calls/${encodeURIComponent(callId)}/accept`, { method: 'PATCH' }),
+  rejectCall: (callId, body = {}) =>
+    apiRequest(`/calls/${encodeURIComponent(callId)}/reject`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   endCall: (callId, body = {}) =>
     apiRequest(`/calls/${encodeURIComponent(callId)}/end`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  getSocketConfig: () => ({
+    url: API_ORIGIN,
+    auth: {
+      token: getAuthToken(),
+      sid: getSessionId(),
+      tabSecret: getTabSecret(),
+    },
+  }),
   subscribeNewsletter: (body) =>
     apiRequest('/newsletter', { method: 'POST', body: JSON.stringify(body) }),
 };

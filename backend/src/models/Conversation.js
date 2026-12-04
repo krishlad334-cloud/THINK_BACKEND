@@ -57,6 +57,15 @@ const messageSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    messageType: {
+      type: String,
+      enum: ['text', 'attachment', 'call', 'system'],
+      default: 'text',
+    },
+    callEvent: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
   { timestamps: true }
 );

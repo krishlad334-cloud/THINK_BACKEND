@@ -1,0 +1,455 @@
+const { Server } = require('socket.io');
+const mongoose = require('mongoose');
+const Conversation = require('../models/Conversation');
+const CallLog = require('../models/CallLog');
+const { isOriginAllowed } = require('../config/cors');
+const { resolveSessionFromCredentials } = require('../middleware/auth');
+const { AppError } = require('../middleware/errorHandler');
+const {
+  userRoom,
+  conversationRoom,
+  setIO,
+  registerSocketConnection,
+  unregisterSocketConnection,
+  getOnlineUserIds,
+  emitToUser,
+} = require('./ioRegistry');
+const {
+  OBJECT_ID_HEX_REGEX,
+  idsEqual,
+  clearAllCallTimers,
+  initiateCallSession,
+  acceptCallSession,
+  rejectCallSession,
+  endCallSession,
+  updateCallMediaState,
+  relayWebRTCSignal,
+  handleUserDisconnected,
+  handleUserSocketConnected,
+} = require('../services/callService');
+
+const extractSocketToken = (socket) => {
+  const raw =
+    socket.handshake?.auth?.token ||
+    socket.handshake?.headers?.authorization ||
+    socket.handshake?.query?.token ||
+    '';
+
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  const bearerMatch = trimmed.match(/^Bearer\s+(\S+)$/i);
+  return bearerMatch ? bearerMatch[1] : trimmed;
+};
+
+const extractSocketSid = (socket) => {
+  const raw =
+    socket.handshake?.auth?.sid ||
+    socket.handshake?.headers?.['x-session-id'] ||
+    socket.handshake?.query?.sid ||
+    null;
+  const trimmed = String(raw || '').trim();
+  return trimmed || null;
+};
+
+const extractSocketTabSecret = (socket) => {
+  const raw =
+    socket.handshake?.auth?.tabSecret ||
+    socket.handshake?.headers?.['x-tab-secret'] ||
+    null;
+  const trimmed = String(raw || '').trim();
+  return trimmed || null;
+};
+
+const safeAck = (ack, payload) => {
+  if (typeof ack === 'function') {
+    ack(payload);
+  }
+};
+
+const withSocketHandler = (socket, eventName, handler) => async (payload = {}, ack) => {
+  try {
+    const data = await handler(payload || {});
+    safeAck(ack, { success: true, data: data ?? null });
+  } catch (err) {
+    const statusCode = err?.statusCode || 500;
+    const code = err?.data?.code || 'SOCKET_ERROR';
+    const message = err?.message || 'Real-time request failed.';
+    if (statusCode >= 500) {
+      console.error(`[Socket Error:${eventName}]`, err);
+    }
+    const errorPayload = {
+      success: false,
+      event: eventName,
+      statusCode,
+      code,
+      message,
+      data: err?.data || null,
+    };
+    safeAck(ack, errorPayload);
+    socket.emit('call:error', errorPayload);
+  }
+};
+
+const getUserConversationPeers = async (user) => {
+  if (!user?._id || mongoose.connection.readyState !== 1) {
+    return { conversations: [], peerIds: [] };
+  }
+
+  const query =
+    user.role === 'admin'
+      ? {}
+      : { $or: [{ client: user._id }, { consultant: user._id }] };
+
+  const conversations = await Conversation.find(query).select('_id client consultant').lean();
+  const peerSet = new Set();
+
+  conversations.forEach((conv) => {
+    if (conv.client && !idsEqual(conv.client, user._id)) {
+      peerSet.add(String(conv.client));
+    }
+    if (conv.consultant && !idsEqual(conv.consultant, user._id)) {
+      peerSet.add(String(conv.consultant));
+    }
+  });
+
+  return { conversations, peerIds: [...peerSet] };
+};
+
+const initSocketServer = (httpServer) => {
+  const io = new Server(httpServer, {
+    cors: {
+      origin: (origin, callback) => {
+        if (!origin || isOriginAllowed(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error(`CORS policy: Origin '${origin}' is not allowed.`), false);
+      },
+      credentials: true,
+      methods: ['GET', 'POST'],
+    },
+    pingInterval: 25000,
+    pingTimeout: 20000,
+    maxHttpBufferSize: 1e6,
+  });
+
+  setIO(io);
+
+  io.use(async (socket, next) => {
+    try {
+      const token = extractSocketToken(socket);
+      if (!token) {
+        const err = new Error('Authentication required for real-time calling.');
+        err.data = { code: 'MISSING_AUTH_TOKEN' };
+        return next(err);
+      }
+
+      const resolved = await resolveSessionFromCredentials({
+        token,
+        headerSid: extractSocketSid(socket),
+        tabSecret: extractSocketTabSecret(socket),
+        touchActivity: true,
+      });
+
+      if (!resolved?.user) {
+        const err = new Error('User belonging to this token no longer exists.');
+        err.data = { code: 'USER_NOT_FOUND' };
+        return next(err);
+      }
+
+      socket.data.user = resolved.user;
+      socket.data.sid = resolved.decoded?.sid || null;
+      return next();
+    } catch (err) {
+      const authError = new Error(err.message || 'Socket authentication failed.');
+      authError.data = { code: err?.data?.code || 'AUTH_FAILED', statusCode: err?.statusCode || 401 };
+      return next(authError);
+    }
+  });
+
+  io.on('connection', async (socket) => {
+    const user = socket.data.user;
+    const userId = String(user._id);
+
+    socket.join(userRoom(userId));
+    const { isFirstConnection } = registerSocketConnection(socket);
+
+    try {
+      const { conversations, peerIds } = await getUserConversationPeers(user);
+      conversations.forEach((conv) => {
+        socket.join(conversationRoom(conv._id));
+      });
+
+      if (isFirstConnection) {
+        peerIds.forEach((peerId) => {
+          emitToUser(peerId, 'presence:update', { userId, online: true });
+        });
+      }
+
+      socket.emit('presence:snapshot', {
+        onlineUserIds: getOnlineUserIds(peerIds),
+      });
+
+      await handleUserSocketConnected(socket);
+    } catch (err) {
+      console.warn('[Socket Init Warning]', err.message);
+    }
+
+    socket.on(
+      'call:initiate',
+      withSocketHandler(socket, 'call:initiate', async (payload) => {
+        const result = await initiateCallSession({
+          callerUser: user,
+          conversationId: payload.conversationId,
+          thoughtId: payload.thoughtId,
+          calleeId: payload.calleeId,
+          callType: payload.callType,
+          participantName: payload.participantName,
+          participantAvatar: payload.participantAvatar,
+          offer: payload.offer || null,
+          signalingMode: true,
+        });
+
+        if (result.busy) {
+          const busyErr = new AppError('User is currently on another call.', 409, {
+            code: 'CALLEE_BUSY',
+            call: result.call,
+          });
+          throw busyErr;
+        }
+
+        return result;
+      })
+    );
+
+    socket.on(
+      'call:ring-ack',
+      withSocketHandler(socket, 'call:ring-ack', async (payload) => {
+        const callId = String(payload.callId || '').trim();
+        if (!OBJECT_ID_HEX_REGEX.test(callId)) {
+          throw new AppError('Invalid call ID format.', 400);
+        }
+        const call = await CallLog.findOne({
+          _id: callId,
+          callee: user._id,
+          status: 'ringing',
+        });
+        if (!call) {
+          return { acknowledged: false };
+        }
+        emitToUser(call.caller, 'call:ringing', {
+          callId: String(call._id),
+          call: call.toJSON(),
+          calleeOnline: true,
+          acknowledged: true,
+        });
+        return { acknowledged: true, callId: String(call._id) };
+      })
+    );
+
+    socket.on(
+      'call:accept',
+      withSocketHandler(socket, 'call:accept', (payload) =>
+        acceptCallSession({
+          callId: payload.callId,
+          user,
+          socketId: socket.id,
+        })
+      )
+    );
+
+    socket.on(
+      'call:reject',
+      withSocketHandler(socket, 'call:reject', (payload) =>
+        rejectCallSession({
+          callId: payload.callId,
+          user,
+          reason: payload.reason,
+        })
+      )
+    );
+
+    socket.on(
+      'call:end',
+      withSocketHandler(socket, 'call:end', (payload) =>
+        endCallSession({
+          callId: payload.callId,
+          user,
+          durationSeconds: payload.durationSeconds,
+          reason: payload.reason,
+        })
+      )
+    );
+
+    socket.on(
+      'call:offer',
+      withSocketHandler(socket, 'call:offer', (payload) => {
+        if (!payload?.sdp) {
+          throw new AppError('WebRTC offer SDP is required.', 400);
+        }
+        return relayWebRTCSignal({
+          callId: payload.callId,
+          fromUser: user,
+          eventName: 'call:offer',
+          payload: {
+            sdp: payload.sdp,
+            isRenegotiation: Boolean(payload.isRenegotiation),
+            iceRestart: Boolean(payload.iceRestart),
+          },
+        });
+      })
+    );
+
+    socket.on(
+      'call:answer',
+      withSocketHandler(socket, 'call:answer', (payload) => {
+        if (!payload?.sdp) {
+          throw new AppError('WebRTC answer SDP is required.', 400);
+        }
+        return relayWebRTCSignal({
+          callId: payload.callId,
+          fromUser: user,
+          eventName: 'call:answer',
+          payload: { sdp: payload.sdp },
+        });
+      })
+    );
+
+    socket.on(
+      'call:ice-candidate',
+      withSocketHandler(socket, 'call:ice-candidate', (payload) => {
+        if (!payload?.candidate) {
+          throw new AppError('WebRTC ICE candidate is required.', 400);
+        }
+        return relayWebRTCSignal({
+          callId: payload.callId,
+          fromUser: user,
+          eventName: 'call:ice-candidate',
+          payload: { candidate: payload.candidate },
+        });
+      })
+    );
+
+    socket.on(
+      'call:media-state',
+      withSocketHandler(socket, 'call:media-state', (payload) =>
+        updateCallMediaState({
+          callId: payload.callId,
+          userId: user._id,
+          audioEnabled: payload.audioEnabled,
+          videoEnabled: payload.videoEnabled,
+        })
+      )
+    );
+
+    socket.on(
+      'call:upgrade-request',
+      withSocketHandler(socket, 'call:upgrade-request', (payload) =>
+        relayWebRTCSignal({
+          callId: payload.callId,
+          fromUser: user,
+          eventName: 'call:upgrade-request',
+          payload: {
+            targetType: payload.targetType === 'audio' ? 'audio' : 'video',
+          },
+        })
+      )
+    );
+
+    socket.on(
+      'call:upgrade-response',
+      withSocketHandler(socket, 'call:upgrade-response', (payload) =>
+        relayWebRTCSignal({
+          callId: payload.callId,
+          fromUser: user,
+          eventName: 'call:upgrade-response',
+          payload: {
+            accepted: Boolean(payload.accepted),
+            targetType: payload.targetType === 'audio' ? 'audio' : 'video',
+          },
+        })
+      )
+    );
+
+    socket.on(
+      'conversation:join',
+      withSocketHandler(socket, 'conversation:join', async (payload) => {
+        const convId = String(payload.conversationId || '').trim();
+        if (!OBJECT_ID_HEX_REGEX.test(convId)) {
+          throw new AppError('Invalid conversation ID format.', 400);
+        }
+        const conversation = await Conversation.findById(convId).select('_id client consultant');
+        if (!conversation) {
+          throw new AppError('Conversation not found.', 404);
+        }
+        const allowed =
+          user.role === 'admin' ||
+          idsEqual(conversation.client, user._id) ||
+          idsEqual(conversation.consultant, user._id);
+        if (!allowed) {
+          throw new AppError('You do not have permission to join this conversation.', 403);
+        }
+        socket.join(conversationRoom(conversation._id));
+        return { conversationId: String(conversation._id), joined: true };
+      })
+    );
+
+    const handleTypingEvent = (eventName) => async (payload = {}) => {
+      const convId = String(payload.conversationId || '').trim();
+      if (!OBJECT_ID_HEX_REGEX.test(convId)) return;
+      const room = conversationRoom(convId);
+      if (!socket.rooms.has(room)) return;
+      socket.to(room).emit(eventName, {
+        conversationId: convId,
+        userId,
+        userName: user.name || '',
+      });
+    };
+
+    socket.on('typing:start', handleTypingEvent('typing:start'));
+    socket.on('typing:stop', handleTypingEvent('typing:stop'));
+
+    socket.on('presence:check', (payload = {}, ack) => {
+      const ids = Array.isArray(payload.userIds) ? payload.userIds.slice(0, 100) : [];
+      safeAck(ack, {
+        success: true,
+        data: { onlineUserIds: getOnlineUserIds(ids) },
+      });
+    });
+
+    socket.on('disconnect', async () => {
+      const { isLastConnection } = unregisterSocketConnection(socket);
+      if (!isLastConnection) return;
+
+      try {
+        const { peerIds } = await getUserConversationPeers(user);
+        peerIds.forEach((peerId) => {
+          emitToUser(peerId, 'presence:update', { userId, online: false });
+        });
+        await handleUserDisconnected(user);
+      } catch (err) {
+        console.warn('[Socket Disconnect Cleanup Warning]', err.message);
+      }
+    });
+  });
+
+  return io;
+};
+
+const closeSocketServer = async (io) => {
+  clearAllCallTimers();
+  if (!io) {
+    setIO(null);
+    return;
+  }
+  await new Promise((resolve) => {
+    io.close(() => {
+      setIO(null);
+      resolve();
+    });
+  });
+};
+
+module.exports = {
+  initSocketServer,
+  closeSocketServer,
+};

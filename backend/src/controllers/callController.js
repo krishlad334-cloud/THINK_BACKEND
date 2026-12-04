@@ -1,14 +1,40 @@
 const CallLog = require('../models/CallLog');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
-
-const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
+const { getWebRTCConfig } = require('../config/webrtc');
+const { isUserOnline } = require('../realtime/ioRegistry');
+const {
+  OBJECT_ID_HEX_REGEX,
+  isCallParticipant,
+  initiateCallSession,
+  acceptCallSession,
+  rejectCallSession,
+  endCallSession,
+  getActiveCallForUser,
+} = require('../services/callService');
 
 const getCalls = async (req, res, next) => {
   try {
-    const calls = await CallLog.find({ caller: req.user._id })
-      .sort({ startedAt: -1 })
-      .limit(50);
+    const filter = {
+      $or: [
+        { participants: req.user._id },
+        { caller: req.user._id },
+        { callee: req.user._id },
+      ],
+    };
+
+    if (req.query.conversationId && OBJECT_ID_HEX_REGEX.test(String(req.query.conversationId))) {
+      filter.conversation = String(req.query.conversationId);
+    }
+    if (req.query.thoughtId && OBJECT_ID_HEX_REGEX.test(String(req.query.thoughtId))) {
+      filter.thought = String(req.query.thoughtId);
+    }
+
+    const rawLimit = Number(req.query.limit);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.round(rawLimit)) : 50;
+
+    const calls = await CallLog.find(filter).sort({ startedAt: -1 }).limit(limit);
 
     return sendResponse(res, 200, 'Call logs fetched successfully.', {
       calls,
@@ -18,24 +44,161 @@ const getCalls = async (req, res, next) => {
   }
 };
 
-const startCall = async (req, res, next) => {
+const getIceServers = async (_req, res, next) => {
   try {
-    const rawThoughtId = String(req.body.thoughtId || '').trim();
-    const isMongoId = OBJECT_ID_HEX_REGEX.test(rawThoughtId);
+    const config = await getWebRTCConfig();
+    return sendResponse(res, 200, 'WebRTC ICE server configuration fetched.', {
+      iceServers: config.iceServers,
+      hasTurn: config.hasTurn,
+      ringTimeoutMs: config.ringTimeoutMs,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
 
-    const call = await CallLog.create({
-      caller: req.user._id,
-      thought: isMongoId ? rawThoughtId : null,
-      thoughtIdRaw: rawThoughtId,
-      participantName: String(req.body.participantName || '').trim(),
-      participantAvatar: String(req.body.participantAvatar || '').trim().slice(0, 1000000),
-      callType: req.body.callType === 'audio' ? 'audio' : 'video',
-      status: 'active',
-      startedAt: new Date(),
+const getActiveCall = async (req, res, next) => {
+  try {
+    const state = await getActiveCallForUser(req.user._id);
+    return sendResponse(res, 200, 'Active call state fetched.', state);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const getPresence = async (req, res, next) => {
+  try {
+    const userId = String(req.params.userId || '').trim();
+    return sendResponse(res, 200, 'User presence fetched.', {
+      userId,
+      online: isUserOnline(userId),
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const getCallById = async (req, res, next) => {
+  try {
+    const call = await CallLog.findById(req.params.id);
+    if (!call) {
+      return next(new AppError('Call log not found.', 404));
+    }
+
+    if (!isCallParticipant(call, req.user)) {
+      return next(new AppError('You do not have permission to view this call.', 403));
+    }
+
+    return sendResponse(res, 200, 'Call session fetched.', { call });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const initiateCall = async (req, res, next) => {
+  try {
+    const result = await initiateCallSession({
+      callerUser: req.user,
+      conversationId: req.body.conversationId,
+      thoughtId: req.body.thoughtId,
+      calleeId: req.body.calleeId,
+      callType: req.body.callType,
+      participantName: req.body.participantName,
+      participantAvatar: req.body.participantAvatar,
+      offer: req.body.offer || null,
+      signalingMode: true,
     });
 
-    return sendResponse(res, 201, 'Call session started.', {
-      call,
+    if (result.busy) {
+      return next(
+        new AppError('User is currently on another call.', 409, {
+          code: 'CALLEE_BUSY',
+          call: result.call,
+        })
+      );
+    }
+
+    return sendResponse(res, 201, 'Call initiated and ringing recipient.', {
+      call: result.call,
+      calleeOnline: result.calleeOnline,
+      ringTimeoutMs: result.ringTimeoutMs,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const startCall = async (req, res, next) => {
+  try {
+    const hasExplicitTarget = Boolean(req.body.conversationId || req.body.calleeId);
+    const forceLegacyLog = req.body.status === 'active' || req.body.signaling === false;
+    const signalingMode = !forceLegacyLog && (hasExplicitTarget || req.body.signaling === true);
+
+    const result = await initiateCallSession({
+      callerUser: req.user,
+      conversationId: req.body.conversationId,
+      thoughtId: req.body.thoughtId,
+      calleeId: req.body.calleeId,
+      callType: req.body.callType,
+      participantName: req.body.participantName,
+      participantAvatar: req.body.participantAvatar,
+      offer: req.body.offer || null,
+      signalingMode,
+      legacyActiveLog: forceLegacyLog,
+    });
+
+    if (result.busy) {
+      return next(
+        new AppError('User is currently on another call.', 409, {
+          code: 'CALLEE_BUSY',
+          call: result.call,
+        })
+      );
+    }
+
+    const message =
+      result.call.status === 'ringing'
+        ? 'Call initiated and ringing recipient.'
+        : 'Call session started.';
+
+    return sendResponse(res, 201, message, {
+      call: result.call,
+      calleeOnline: result.calleeOnline,
+      ringTimeoutMs: result.ringTimeoutMs,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const acceptCall = async (req, res, next) => {
+  try {
+    const result = await acceptCallSession({
+      callId: req.params.id,
+      user: req.user,
+    });
+
+    return sendResponse(res, 200, 'Call accepted.', {
+      call: result.call,
+      alreadyActive: result.alreadyActive,
+      pendingOffer: result.pendingOffer || null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const rejectCall = async (req, res, next) => {
+  try {
+    const result = await rejectCallSession({
+      callId: req.params.id,
+      user: req.user,
+      reason: req.body?.reason,
+    });
+
+    return sendResponse(res, 200, 'Call declined.', {
+      call: result.call,
+      alreadyEnded: result.alreadyEnded,
     });
   } catch (err) {
     return next(err);
@@ -44,33 +207,15 @@ const startCall = async (req, res, next) => {
 
 const endCall = async (req, res, next) => {
   try {
-    const call = await CallLog.findOne({ _id: req.params.id, caller: req.user._id });
-    if (!call) {
-      return next(new AppError('Call log not found.', 404));
-    }
-
-    const now = new Date();
-    const elapsed = Math.max(
-      0,
-      Math.round((now.getTime() - new Date(call.startedAt).getTime()) / 1000)
-    );
-
-    const rawDuration = req.body.durationSeconds;
-    const hasExplicitDuration =
-      rawDuration !== undefined &&
-      rawDuration !== null &&
-      String(rawDuration).trim() !== '' &&
-      Number.isFinite(Number(rawDuration));
-
-    call.status = 'ended';
-    call.endedAt = now;
-    call.durationSeconds = hasExplicitDuration
-      ? Math.max(0, Number(rawDuration))
-      : elapsed;
-    await call.save();
+    const result = await endCallSession({
+      callId: req.params.id,
+      user: req.user,
+      durationSeconds: req.body?.durationSeconds,
+      reason: req.body?.reason,
+    });
 
     return sendResponse(res, 200, 'Call session saved.', {
-      call,
+      call: result.call,
     });
   } catch (err) {
     return next(err);
@@ -79,6 +224,13 @@ const endCall = async (req, res, next) => {
 
 module.exports = {
   getCalls,
+  getIceServers,
+  getActiveCall,
+  getPresence,
+  getCallById,
+  initiateCall,
   startCall,
+  acceptCall,
+  rejectCall,
   endCall,
 };

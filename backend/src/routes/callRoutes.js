@@ -1,14 +1,41 @@
 const express = require('express');
-const { getCalls, startCall, endCall } = require('../controllers/callController');
+const {
+  getCalls,
+  getIceServers,
+  getActiveCall,
+  getPresence,
+  getCallById,
+  initiateCall,
+  startCall,
+  acceptCall,
+  rejectCall,
+  endCall,
+} = require('../controllers/callController');
 const { protect } = require('../middleware/auth');
-const { startCallRules, endCallRules } = require('../validators');
+const {
+  idParamRule,
+  startCallRules,
+  initiateCallRules,
+  callIdParamRules,
+  rejectCallRules,
+  endCallRules,
+} = require('../validators');
 
 const router = express.Router();
 
 router.use(protect);
 
 router.get('/', getCalls);
+router.get('/ice-servers', getIceServers);
+router.get('/active', getActiveCall);
+router.get('/presence/:userId', idParamRule('userId'), getPresence);
+router.get('/:id', callIdParamRules, getCallById);
+
 router.post('/', startCallRules, startCall);
+router.post('/initiate', initiateCallRules, initiateCall);
+
+router.patch('/:id/accept', callIdParamRules, acceptCall);
+router.patch('/:id/reject', rejectCallRules, rejectCall);
 router.patch('/:id/end', endCallRules, endCall);
 
 module.exports = router;

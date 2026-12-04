@@ -1,0 +1,1032 @@
+const CallLog = require('../models/CallLog');
+const Conversation = require('../models/Conversation');
+const Thought = require('../models/Thought');
+const User = require('../models/User');
+const Notification = require('../models/Notification');
+const { AppError } = require('../middleware/errorHandler');
+const { getCallTimingConfig } = require('../config/webrtc');
+const {
+  callRoom,
+  emitToCall,
+  emitToConversation,
+  emitToUser,
+  isUserOnline,
+  joinRoomForUserSockets,
+  leaveRoomForUserSockets,
+} = require('../realtime/ioRegistry');
+
+const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
+const TERMINAL_CALL_STATUSES = new Set([
+  'ended',
+  'rejected',
+  'missed',
+  'cancelled',
+  'busy',
+  'failed',
+]);
+
+const ringTimers = new Map(); // Map<callIdStr, Timeout>
+const disconnectTimers = new Map(); // Map<userIdStr, Timeout>
+const pendingOffers = new Map(); // Map<callIdStr, { sdp, fromUserId }>
+
+const idsEqual = (a, b) => Boolean(a && b && String(a) === String(b));
+
+const normalizeRoleForChat = (role) => (role === 'user' ? 'client' : role || 'client');
+
+const toUserSummary = (user) => {
+  if (!user) return null;
+  return {
+    _id: user._id,
+    name: user.name || '',
+    avatar: user.avatar || '',
+    role: normalizeRoleForChat(user.role),
+  };
+};
+
+const isCallParticipant = (call, user) => {
+  if (!call || !user) return false;
+  if (user.role === 'admin') return true;
+  if (idsEqual(call.caller, user._id) || idsEqual(call.callee, user._id)) return true;
+  if (Array.isArray(call.participants)) {
+    return call.participants.some((id) => idsEqual(id, user._id));
+  }
+  return false;
+};
+
+const getPeerUserId = (call, currentUserId) => {
+  if (!call || !currentUserId) return null;
+  if (idsEqual(call.caller, currentUserId)) return call.callee || null;
+  if (idsEqual(call.callee, currentUserId)) return call.caller || null;
+  return null;
+};
+
+const formatDurationText = (seconds = 0) => {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+  }
+  if (mins > 0) {
+    return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${secs}s`;
+};
+
+const buildCallChatSummaryText = (call) => {
+  const label = call.callType === 'audio' ? 'Audio call' : 'Video call';
+  switch (call.status) {
+    case 'ended':
+      return `${label} • ${formatDurationText(call.durationSeconds)}`;
+    case 'missed':
+      return `Missed ${label.toLowerCase()}`;
+    case 'rejected':
+      return `${label} declined`;
+    case 'cancelled':
+      return `Cancelled ${label.toLowerCase()}`;
+    case 'busy':
+      return `${label} • No answer (busy)`;
+    case 'failed':
+      return `${label} failed to connect`;
+    default:
+      return label;
+  }
+};
+
+const clearRingTimer = (callId) => {
+  const key = String(callId || '');
+  const timer = ringTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    ringTimers.delete(key);
+  }
+  pendingOffers.delete(key);
+};
+
+const clearDisconnectTimer = (userId) => {
+  const key = String(userId || '');
+  const timer = disconnectTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    disconnectTimers.delete(key);
+  }
+};
+
+const clearAllCallTimers = () => {
+  ringTimers.forEach((timer) => clearTimeout(timer));
+  ringTimers.clear();
+  disconnectTimers.forEach((timer) => clearTimeout(timer));
+  disconnectTimers.clear();
+  pendingOffers.clear();
+};
+
+const expireStaleRingingCalls = async () => {
+  const { ringTimeoutMs } = getCallTimingConfig();
+  const cutoff = new Date(Date.now() - (ringTimeoutMs + 15000));
+  await CallLog.updateMany(
+    {
+      status: 'ringing',
+      startedAt: { $lt: cutoff },
+    },
+    {
+      $set: {
+        status: 'missed',
+        endedAt: new Date(),
+        endReason: 'missed_timeout',
+        durationSeconds: 0,
+      },
+    }
+  ).catch(() => {});
+};
+
+const emitCallLifecycleEvent = (call, eventName, extraPayload = {}) => {
+  if (!call) return;
+  const serializedCall = typeof call.toJSON === 'function' ? call.toJSON() : call;
+  const payload = {
+    callId: String(call._id),
+    call: serializedCall,
+    conversationId: call.conversation ? String(call.conversation) : null,
+    thoughtId: call.thought ? String(call.thought) : call.thoughtIdRaw || null,
+    callType: call.callType,
+    status: call.status,
+    durationSeconds: call.durationSeconds || 0,
+    ...extraPayload,
+  };
+
+  if (call.caller) emitToUser(call.caller, eventName, payload);
+  if (call.callee) emitToUser(call.callee, eventName, payload);
+  emitToCall(call._id, eventName, payload);
+};
+
+const cleanupCallRooms = (call) => {
+  if (!call?._id) return;
+  const room = callRoom(call._id);
+  if (call.caller) leaveRoomForUserSockets(call.caller, room);
+  if (call.callee) leaveRoomForUserSockets(call.callee, room);
+};
+
+const createMissedCallNotification = async (call) => {
+  if (!call?.callee || !call?.caller) return;
+  const label = call.callType === 'audio' ? 'Audio Call' : 'Video Call';
+  const callerName = call.callerName || call.participantName || 'Someone';
+
+  await Notification.create({
+    recipient: call.callee,
+    recipientRole: null,
+    title: `Missed ${label}`,
+    message: `${callerName} tried to reach you via ${label.toLowerCase()}.`,
+    type: 'missed_call',
+    thought: call.thought || null,
+    conversation: call.conversation || null,
+  })
+    .then((notification) => {
+      emitToUser(call.callee, 'notification:new', { notification });
+    })
+    .catch((err) => console.warn('[Call Notification Error]', err.message));
+};
+
+const recordCallMessageInConversation = async (call) => {
+  if (!call?.conversation) return null;
+
+  try {
+    const newMessage = {
+      sender: call.caller || null,
+      senderName: call.callerName || 'System',
+      senderAvatar: call.callerAvatar || '',
+      senderRole: 'system',
+      text: buildCallChatSummaryText(call),
+      attachments: [],
+      isRead: call.status !== 'missed',
+      messageType: 'call',
+      callEvent: {
+        callId: call._id,
+        callType: call.callType,
+        status: call.status,
+        durationSeconds: call.durationSeconds || 0,
+        callerId: call.caller || null,
+        calleeId: call.callee || null,
+        endedBy: call.endedBy || null,
+        endReason: call.endReason || '',
+      },
+    };
+
+    const updatedConversation = await Conversation.findByIdAndUpdate(
+      call.conversation,
+      { $push: { messages: newMessage } },
+      { returnDocument: 'after', runValidators: true }
+    ).populate('thought', 'title category status urgency');
+
+    if (!updatedConversation) return null;
+
+    const savedMsg = updatedConversation.messages[updatedConversation.messages.length - 1];
+    const eventPayload = {
+      conversationId: String(updatedConversation._id),
+      message: savedMsg,
+      conversation: updatedConversation,
+    };
+
+    emitToConversation(updatedConversation._id, 'message:new', eventPayload);
+    if (updatedConversation.client) emitToUser(updatedConversation.client, 'message:new', eventPayload);
+    if (updatedConversation.consultant) {
+      emitToUser(updatedConversation.consultant, 'message:new', eventPayload);
+    }
+
+    return savedMsg;
+  } catch (err) {
+    console.warn('[Call Chat Log Error]', err.message);
+    return null;
+  }
+};
+
+const backfillConversationClientIfPossible = async (conversation) => {
+  if (!conversation || conversation.client || !conversation.thought) return null;
+
+  const thought = await Thought.findById(conversation.thought).select('user email');
+  if (!thought) return null;
+
+  let clientId = thought.user || null;
+  if (!clientId && thought.email) {
+    const matchedUser = await User.findOne({ email: thought.email.toLowerCase() }).select('_id');
+    if (matchedUser) clientId = matchedUser._id;
+  }
+
+  if (!clientId) return null;
+
+  await Promise.all([
+    Conversation.updateOne(
+      { _id: conversation._id, client: null },
+      { $set: { client: clientId } }
+    ).catch(() => {}),
+    Thought.updateOne(
+      { _id: thought._id, user: null },
+      { $set: { user: clientId } }
+    ).catch(() => {}),
+  ]);
+
+  conversation.client = clientId;
+  return clientId;
+};
+
+const resolveConversationAndCallee = async ({
+  callerUser,
+  conversationId,
+  thoughtId,
+  calleeId,
+}) => {
+  const cleanConvId = String(conversationId || '').trim();
+  const cleanThoughtId = String(thoughtId || '').trim();
+  const cleanCalleeId = String(calleeId || '').trim();
+
+  let conversation = null;
+  if (cleanConvId) {
+    if (!OBJECT_ID_HEX_REGEX.test(cleanConvId)) {
+      throw new AppError('Invalid conversationId format.', 400);
+    }
+    conversation = await Conversation.findById(cleanConvId);
+    if (!conversation) {
+      throw new AppError('Conversation not found.', 404);
+    }
+  } else if (OBJECT_ID_HEX_REGEX.test(cleanThoughtId)) {
+    conversation = await Conversation.findOne({ thought: cleanThoughtId });
+  }
+
+  let targetCalleeId = cleanCalleeId || null;
+
+  if (conversation) {
+    await backfillConversationClientIfPossible(conversation);
+
+    const isParticipant =
+      callerUser.role === 'admin' ||
+      idsEqual(conversation.client, callerUser._id) ||
+      idsEqual(conversation.consultant, callerUser._id);
+
+    if (!isParticipant) {
+      throw new AppError('You do not have permission to start a call in this conversation.', 403);
+    }
+
+    if (idsEqual(conversation.client, callerUser._id)) {
+      targetCalleeId = String(conversation.consultant);
+    } else if (idsEqual(conversation.consultant, callerUser._id)) {
+      if (!conversation.client) {
+        throw new AppError(
+          'The client has not linked an authenticated account to receive live calls yet.',
+          400,
+          { code: 'CALLEE_UNREGISTERED' }
+        );
+      }
+      targetCalleeId = String(conversation.client);
+    } else if (!targetCalleeId) {
+      targetCalleeId = conversation.consultant
+        ? String(conversation.consultant)
+        : conversation.client
+          ? String(conversation.client)
+          : null;
+    }
+  }
+
+  let calleeUser = null;
+  if (targetCalleeId) {
+    if (!OBJECT_ID_HEX_REGEX.test(targetCalleeId)) {
+      throw new AppError('Invalid calleeId format.', 400);
+    }
+    calleeUser = await User.findById(targetCalleeId).select('name email role avatar');
+    if (!calleeUser) {
+      throw new AppError('Call recipient not found.', 404);
+    }
+    if (idsEqual(calleeUser._id, callerUser._id)) {
+      throw new AppError('You cannot call yourself.', 400, { code: 'SELF_CALL_NOT_ALLOWED' });
+    }
+  }
+
+  const resolvedThoughtId =
+    conversation?.thought ||
+    (OBJECT_ID_HEX_REGEX.test(cleanThoughtId) ? cleanThoughtId : null);
+
+  return {
+    conversation,
+    thoughtId: resolvedThoughtId,
+    thoughtIdRaw: cleanThoughtId,
+    calleeUser,
+  };
+};
+
+const handleRingTimeout = async (callId) => {
+  clearRingTimer(callId);
+
+  const missedCall = await CallLog.findOneAndUpdate(
+    { _id: callId, status: 'ringing' },
+    {
+      $set: {
+        status: 'missed',
+        endedAt: new Date(),
+        endReason: 'missed_timeout',
+        durationSeconds: 0,
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!missedCall) return null;
+
+  cleanupCallRooms(missedCall);
+  emitCallLifecycleEvent(missedCall, 'call:missed', { reason: 'missed_timeout' });
+  emitCallLifecycleEvent(missedCall, 'call:ended', { endReason: 'missed_timeout' });
+
+  await Promise.all([
+    recordCallMessageInConversation(missedCall),
+    createMissedCallNotification(missedCall),
+  ]);
+
+  return missedCall;
+};
+
+const scheduleRingTimeout = (callId, timeoutMs) => {
+  clearRingTimer(callId);
+  const timer = setTimeout(() => {
+    handleRingTimeout(callId).catch((err) => {
+      console.warn('[Ring Timeout Error]', err.message);
+    });
+  }, timeoutMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  ringTimers.set(String(callId), timer);
+};
+
+const initiateCallSession = async ({
+  callerUser,
+  conversationId,
+  thoughtId,
+  calleeId,
+  callType = 'video',
+  participantName = '',
+  participantAvatar = '',
+  offer = null,
+  signalingMode = true,
+  legacyActiveLog = false,
+}) => {
+  const normalizedType = callType === 'audio' ? 'audio' : 'video';
+  const context = await resolveConversationAndCallee({
+    callerUser,
+    conversationId,
+    thoughtId,
+    calleeId,
+  });
+
+  // Preserve pure call-history log behavior for legacy callers without a peer/conversation
+  if (!context.calleeUser) {
+    if (signalingMode) {
+      throw new AppError(
+        'A conversationId, thoughtId with an active consultation, or calleeId is required to place a call.',
+        400
+      );
+    }
+
+    const legacyCall = await CallLog.create({
+      caller: callerUser._id,
+      participants: [callerUser._id],
+      thought: context.thoughtId,
+      thoughtIdRaw: context.thoughtIdRaw,
+      callerName: callerUser.name || '',
+      callerAvatar: callerUser.avatar || '',
+      participantName: String(participantName || '').trim(),
+      participantAvatar: String(participantAvatar || '').trim().slice(0, 1000000),
+      callType: normalizedType,
+      status: 'active',
+      startedAt: new Date(),
+      acceptedAt: new Date(),
+    });
+
+    return {
+      busy: false,
+      calleeOnline: false,
+      ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
+      call: legacyCall,
+    };
+  }
+
+  if (legacyActiveLog) {
+    const activeLog = await CallLog.create({
+      caller: callerUser._id,
+      callee: context.calleeUser._id,
+      participants: [callerUser._id, context.calleeUser._id],
+      conversation: context.conversation?._id || null,
+      thought: context.thoughtId,
+      thoughtIdRaw: context.thoughtIdRaw,
+      callerName: callerUser.name || '',
+      callerAvatar: callerUser.avatar || '',
+      calleeName: context.calleeUser.name || '',
+      calleeAvatar: context.calleeUser.avatar || '',
+      participantName: String(participantName || context.calleeUser.name || '').trim(),
+      participantAvatar: String(participantAvatar || context.calleeUser.avatar || '')
+        .trim()
+        .slice(0, 1000000),
+      callType: normalizedType,
+      status: 'active',
+      startedAt: new Date(),
+      acceptedAt: new Date(),
+    });
+
+    return {
+      busy: false,
+      calleeOnline: isUserOnline(context.calleeUser._id),
+      ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
+      call: activeLog,
+    };
+  }
+
+  await expireStaleRingingCalls();
+
+  // Check if caller already has an active/ringing call
+  const existingCallerCall = await CallLog.findOne({
+    status: { $in: ['ringing', 'active'] },
+    $or: [{ caller: callerUser._id }, { callee: callerUser._id }],
+  });
+  if (existingCallerCall) {
+    throw new AppError('You already have an active or ringing call.', 409, {
+      code: 'CALLER_BUSY',
+      activeCallId: String(existingCallerCall._id),
+    });
+  }
+
+  // Check if callee is currently busy on another call
+  const existingCalleeCall = await CallLog.findOne({
+    status: { $in: ['ringing', 'active'] },
+    $or: [{ caller: context.calleeUser._id }, { callee: context.calleeUser._id }],
+  });
+
+  if (existingCalleeCall) {
+    const busyCall = await CallLog.create({
+      caller: callerUser._id,
+      callee: context.calleeUser._id,
+      participants: [callerUser._id, context.calleeUser._id],
+      conversation: context.conversation?._id || null,
+      thought: context.thoughtId,
+      thoughtIdRaw: context.thoughtIdRaw,
+      callerName: callerUser.name || '',
+      callerAvatar: callerUser.avatar || '',
+      calleeName: context.calleeUser.name || '',
+      calleeAvatar: context.calleeUser.avatar || '',
+      participantName: String(participantName || context.calleeUser.name || '').trim(),
+      participantAvatar: String(participantAvatar || context.calleeUser.avatar || '')
+        .trim()
+        .slice(0, 1000000),
+      callType: normalizedType,
+      status: 'busy',
+      startedAt: new Date(),
+      endedAt: new Date(),
+      endReason: 'busy',
+      durationSeconds: 0,
+    });
+
+    emitToUser(callerUser._id, 'call:busy', {
+      callId: String(busyCall._id),
+      call: busyCall.toJSON(),
+      message: `${context.calleeUser.name} is currently on another call.`,
+    });
+
+    await Promise.all([
+      recordCallMessageInConversation(busyCall),
+      createMissedCallNotification(busyCall),
+    ]);
+
+    return {
+      busy: true,
+      calleeOnline: isUserOnline(context.calleeUser._id),
+      ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
+      call: busyCall,
+    };
+  }
+
+  const { ringTimeoutMs } = getCallTimingConfig();
+  const initialVideoEnabled = normalizedType === 'video';
+
+  const call = await CallLog.create({
+    caller: callerUser._id,
+    callee: context.calleeUser._id,
+    participants: [callerUser._id, context.calleeUser._id],
+    conversation: context.conversation?._id || null,
+    thought: context.thoughtId,
+    thoughtIdRaw: context.thoughtIdRaw,
+    callerName: callerUser.name || '',
+    callerAvatar: callerUser.avatar || '',
+    calleeName: context.calleeUser.name || '',
+    calleeAvatar: context.calleeUser.avatar || '',
+    participantName: String(participantName || context.calleeUser.name || '').trim(),
+    participantAvatar: String(participantAvatar || context.calleeUser.avatar || '')
+      .trim()
+      .slice(0, 1000000),
+    callType: normalizedType,
+    status: 'ringing',
+    startedAt: new Date(),
+    callerMedia: { audioEnabled: true, videoEnabled: initialVideoEnabled },
+    calleeMedia: { audioEnabled: true, videoEnabled: initialVideoEnabled },
+  });
+
+  if (offer) {
+    pendingOffers.set(String(call._id), {
+      sdp: offer,
+      fromUserId: String(callerUser._id),
+    });
+  }
+
+  joinRoomForUserSockets(callerUser._id, callRoom(call._id));
+  scheduleRingTimeout(call._id, ringTimeoutMs);
+
+  const calleeOnline = isUserOnline(context.calleeUser._id);
+  const incomingPayload = {
+    callId: String(call._id),
+    call: call.toJSON(),
+    conversationId: call.conversation ? String(call.conversation) : null,
+    thoughtId: call.thought ? String(call.thought) : call.thoughtIdRaw || null,
+    callType: normalizedType,
+    caller: toUserSummary(callerUser),
+    callee: toUserSummary(context.calleeUser),
+    offer: offer || null,
+    ringTimeoutMs,
+  };
+
+  emitToUser(context.calleeUser._id, 'call:incoming', incomingPayload);
+
+  if (calleeOnline) {
+    emitToUser(callerUser._id, 'call:ringing', {
+      callId: String(call._id),
+      call: call.toJSON(),
+      calleeOnline: true,
+    });
+  }
+
+  return {
+    busy: false,
+    calleeOnline,
+    ringTimeoutMs,
+    call,
+  };
+};
+
+const acceptCallSession = async ({ callId, user, socketId = null }) => {
+  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+    throw new AppError('Invalid call ID format.', 400);
+  }
+
+  const now = new Date();
+  const updated = await CallLog.findOneAndUpdate(
+    { _id: callId, callee: user._id, status: 'ringing' },
+    {
+      $set: {
+        status: 'active',
+        acceptedAt: now,
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!updated) {
+    const existing = await CallLog.findById(callId);
+    if (!existing) {
+      throw new AppError('Call session not found.', 404);
+    }
+    if (!idsEqual(existing.callee, user._id) && user.role !== 'admin') {
+      throw new AppError('Only the recipient can accept this incoming call.', 403);
+    }
+    if (existing.status === 'active') {
+      return { call: existing, alreadyActive: true };
+    }
+    throw new AppError(`Call can no longer be accepted (status: ${existing.status}).`, 409, {
+      code: 'CALL_NOT_RINGING',
+      status: existing.status,
+    });
+  }
+
+  const pendingOffer = pendingOffers.get(String(updated._id)) || null;
+  clearRingTimer(updated._id);
+  clearDisconnectTimer(updated.caller);
+  clearDisconnectTimer(updated.callee);
+
+  joinRoomForUserSockets(user._id, callRoom(updated._id));
+
+  if (socketId) {
+    emitToUser(
+      user._id,
+      'call:answered-elsewhere',
+      { callId: String(updated._id) },
+      { exceptSocketId: socketId }
+    );
+  }
+
+  emitCallLifecycleEvent(updated, 'call:accepted', {
+    acceptedAt: now.toISOString(),
+    acceptedBy: toUserSummary(user),
+  });
+
+  return { call: updated, alreadyActive: false, pendingOffer };
+};
+
+const rejectCallSession = async ({ callId, user, reason = 'callee_rejected' }) => {
+  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+    throw new AppError('Invalid call ID format.', 400);
+  }
+
+  const cleanReason = String(reason || 'callee_rejected').trim().slice(0, 80);
+  const now = new Date();
+  const updated = await CallLog.findOneAndUpdate(
+    { _id: callId, callee: user._id, status: 'ringing' },
+    {
+      $set: {
+        status: 'rejected',
+        endedAt: now,
+        endedBy: user._id,
+        endReason: cleanReason,
+        durationSeconds: 0,
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!updated) {
+    const existing = await CallLog.findById(callId);
+    if (!existing) {
+      throw new AppError('Call session not found.', 404);
+    }
+    if (!idsEqual(existing.callee, user._id) && user.role !== 'admin') {
+      throw new AppError('Only the recipient can decline this incoming call.', 403);
+    }
+    if (TERMINAL_CALL_STATUSES.has(existing.status)) {
+      return { call: existing, alreadyEnded: true };
+    }
+    throw new AppError(`Cannot decline call in status '${existing.status}'.`, 409);
+  }
+
+  clearRingTimer(updated._id);
+  clearDisconnectTimer(updated.caller);
+  clearDisconnectTimer(updated.callee);
+  cleanupCallRooms(updated);
+
+  const rejectedBy = toUserSummary(user);
+  emitCallLifecycleEvent(updated, 'call:rejected', {
+    rejectedBy,
+    reason: cleanReason,
+  });
+  emitCallLifecycleEvent(updated, 'call:ended', {
+    endedBy: rejectedBy,
+    endReason: cleanReason,
+  });
+
+  await recordCallMessageInConversation(updated);
+
+  return { call: updated, alreadyEnded: false };
+};
+
+const endCallSession = async ({
+  callId,
+  user,
+  durationSeconds = undefined,
+  reason = undefined,
+}) => {
+  const isAdmin = user?.role === 'admin';
+  const findQuery = isAdmin
+    ? { _id: callId }
+    : {
+        _id: callId,
+        $or: [{ caller: user._id }, { callee: user._id }, { participants: user._id }],
+      };
+
+  const call = await CallLog.findOne(findQuery);
+  if (!call) {
+    throw new AppError('Call log not found.', 404);
+  }
+
+  if (TERMINAL_CALL_STATUSES.has(call.status)) {
+    return { call, alreadyEnded: true };
+  }
+
+  const now = new Date();
+  const wasRinging = call.status === 'ringing';
+  const isCallee = idsEqual(call.callee, user?._id);
+
+  if (wasRinging) {
+    call.status = isCallee ? 'rejected' : 'cancelled';
+    call.endedAt = now;
+    call.endedBy = user._id;
+    call.endReason = String(
+      reason || (isCallee ? 'callee_rejected' : 'caller_cancelled')
+    )
+      .trim()
+      .slice(0, 80);
+    call.durationSeconds = 0;
+  } else {
+    const startRef = call.acceptedAt || call.startedAt || now;
+    const elapsed = Math.max(
+      0,
+      Math.round((now.getTime() - new Date(startRef).getTime()) / 1000)
+    );
+
+    const hasExplicitDuration =
+      durationSeconds !== undefined &&
+      durationSeconds !== null &&
+      String(durationSeconds).trim() !== '' &&
+      Number.isFinite(Number(durationSeconds));
+
+    call.status = 'ended';
+    call.endedAt = now;
+    call.endedBy = user._id;
+    call.endReason = String(reason || 'completed').trim().slice(0, 80);
+    call.durationSeconds = hasExplicitDuration
+      ? Math.max(0, Number(durationSeconds))
+      : elapsed;
+  }
+
+  await call.save();
+
+  clearRingTimer(call._id);
+  if (call.caller) clearDisconnectTimer(call.caller);
+  if (call.callee) clearDisconnectTimer(call.callee);
+  cleanupCallRooms(call);
+
+  const actorSummary = toUserSummary(user);
+  if (call.status === 'rejected') {
+    emitCallLifecycleEvent(call, 'call:rejected', {
+      rejectedBy: actorSummary,
+      reason: call.endReason,
+    });
+  }
+  emitCallLifecycleEvent(call, 'call:ended', {
+    endedBy: actorSummary,
+    endReason: call.endReason,
+  });
+
+  if (call.conversation) {
+    await recordCallMessageInConversation(call);
+  }
+  if (call.status === 'cancelled' && call.callee) {
+    await createMissedCallNotification(call);
+  }
+
+  return { call, alreadyEnded: false };
+};
+
+const updateCallMediaState = async ({
+  callId,
+  userId,
+  audioEnabled,
+  videoEnabled,
+}) => {
+  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+    throw new AppError('Invalid call ID format.', 400);
+  }
+
+  const call = await CallLog.findById(callId);
+  if (!call) {
+    throw new AppError('Call session not found.', 404);
+  }
+
+  const isCaller = idsEqual(call.caller, userId);
+  const isCallee = idsEqual(call.callee, userId);
+  if (!isCaller && !isCallee) {
+    throw new AppError('Not authorized for this call.', 403);
+  }
+
+  const targetField = isCaller ? 'callerMedia' : 'calleeMedia';
+  const current = call[targetField] || { audioEnabled: true, videoEnabled: true };
+  const nextState = {
+    audioEnabled:
+      typeof audioEnabled === 'boolean' ? audioEnabled : Boolean(current.audioEnabled),
+    videoEnabled:
+      typeof videoEnabled === 'boolean' ? videoEnabled : Boolean(current.videoEnabled),
+  };
+
+  call[targetField] = nextState;
+  await call.save();
+
+  const peerId = getPeerUserId(call, userId);
+  if (peerId) {
+    emitToUser(peerId, 'call:media-state', {
+      callId: String(call._id),
+      userId: String(userId),
+      ...nextState,
+    });
+  }
+
+  return { call, mediaState: nextState };
+};
+
+const relayWebRTCSignal = async ({
+  callId,
+  fromUser,
+  eventName,
+  payload = {},
+}) => {
+  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+    throw new AppError('Invalid call ID format.', 400);
+  }
+
+  const call = await CallLog.findById(callId);
+  if (!call) {
+    throw new AppError('Call session not found.', 404);
+  }
+
+  if (!isCallParticipant(call, fromUser)) {
+    throw new AppError('You are not a participant in this call.', 403);
+  }
+
+  if (!['ringing', 'active'].includes(call.status)) {
+    throw new AppError(`Call is no longer active (status: ${call.status}).`, 409, {
+      code: 'CALL_ENDED',
+    });
+  }
+
+  if (eventName === 'call:offer' && payload.iceRestart) {
+    await CallLog.updateOne({ _id: call._id }, { $inc: { iceRestartCount: 1 } }).catch(() => {});
+  }
+
+  if (eventName === 'call:upgrade-response' && payload.accepted === true) {
+    const nextType = payload.targetType === 'audio' ? 'audio' : 'video';
+    if (call.callType !== nextType) {
+      call.callType = nextType;
+      await call.save().catch(() => {});
+    }
+  }
+
+  const peerId = getPeerUserId(call, fromUser._id);
+  if (peerId) {
+    emitToUser(peerId, eventName, {
+      ...payload,
+      callId: String(call._id),
+      fromUserId: String(fromUser._id),
+      fromName: fromUser.name || '',
+    });
+  }
+
+  return { call, peerId: peerId ? String(peerId) : null };
+};
+
+const getActiveCallForUser = async (userId) => {
+  await expireStaleRingingCalls();
+
+  const call = await CallLog.findOne({
+    status: { $in: ['ringing', 'active'] },
+    $or: [{ caller: userId }, { callee: userId }],
+  }).sort({ startedAt: -1 });
+
+  if (!call) {
+    return { activeCall: null, incomingCall: null, outgoingCall: null };
+  }
+
+  const pendingOffer = pendingOffers.get(String(call._id))?.sdp || null;
+  const serialized = call.toJSON();
+  const isIncoming = call.status === 'ringing' && idsEqual(call.callee, userId);
+  const isOutgoing = call.status === 'ringing' && idsEqual(call.caller, userId);
+
+  return {
+    activeCall: serialized,
+    incomingCall: isIncoming ? { ...serialized, offer: pendingOffer } : null,
+    outgoingCall: isOutgoing ? serialized : null,
+  };
+};
+
+const handleUserDisconnected = async (user) => {
+  const userId = String(user?._id || '');
+  if (!userId) return;
+
+  const { disconnectGraceMs } = getCallTimingConfig();
+  clearDisconnectTimer(userId);
+
+  const openCall = await CallLog.findOne({
+    status: { $in: ['ringing', 'active'] },
+    $or: [{ caller: user._id }, { callee: user._id }],
+  });
+  if (!openCall) return;
+
+  const timer = setTimeout(async () => {
+    disconnectTimers.delete(userId);
+    if (isUserOnline(userId)) return;
+
+    try {
+      const currentCall = await CallLog.findById(openCall._id);
+      if (!currentCall || TERMINAL_CALL_STATUSES.has(currentCall.status)) return;
+
+      // If callee was simply offline while ringing, let the normal ring timeout expire as missed
+      if (currentCall.status === 'ringing' && idsEqual(currentCall.callee, userId)) {
+        return;
+      }
+
+      await endCallSession({
+        callId: currentCall._id,
+        user,
+        reason: currentCall.status === 'ringing' ? 'caller_disconnected' : 'disconnected',
+      });
+    } catch (err) {
+      console.warn('[Disconnect Call Cleanup Error]', err.message);
+    }
+  }, disconnectGraceMs);
+
+  if (typeof timer.unref === 'function') timer.unref();
+  disconnectTimers.set(userId, timer);
+};
+
+const handleUserSocketConnected = async (socket) => {
+  const user = socket?.data?.user;
+  if (!user?._id) return;
+
+  clearDisconnectTimer(user._id);
+
+  const openCalls = await CallLog.find({
+    status: { $in: ['ringing', 'active'] },
+    $or: [{ caller: user._id }, { callee: user._id }],
+  }).sort({ startedAt: -1 });
+
+  for (const call of openCalls) {
+    socket.join(callRoom(call._id));
+
+    if (call.status === 'ringing' && idsEqual(call.callee, user._id)) {
+      const elapsedMs = Date.now() - new Date(call.startedAt).getTime();
+      const { ringTimeoutMs } = getCallTimingConfig();
+      const remainingMs = Math.max(1000, ringTimeoutMs - elapsedMs);
+      const pendingOffer = pendingOffers.get(String(call._id))?.sdp || null;
+
+      socket.emit('call:incoming', {
+        callId: String(call._id),
+        call: call.toJSON(),
+        conversationId: call.conversation ? String(call.conversation) : null,
+        thoughtId: call.thought ? String(call.thought) : call.thoughtIdRaw || null,
+        callType: call.callType,
+        caller: {
+          _id: call.caller,
+          name: call.callerName || '',
+          avatar: call.callerAvatar || '',
+        },
+        callee: toUserSummary(user),
+        offer: pendingOffer,
+        ringTimeoutMs: remainingMs,
+      });
+
+      emitToUser(call.caller, 'call:ringing', {
+        callId: String(call._id),
+        call: call.toJSON(),
+        calleeOnline: true,
+      });
+    }
+  }
+};
+
+module.exports = {
+  OBJECT_ID_HEX_REGEX,
+  TERMINAL_CALL_STATUSES,
+  idsEqual,
+  toUserSummary,
+  isCallParticipant,
+  getPeerUserId,
+  formatDurationText,
+  buildCallChatSummaryText,
+  clearAllCallTimers,
+  resolveConversationAndCallee,
+  initiateCallSession,
+  acceptCallSession,
+  rejectCallSession,
+  endCallSession,
+  updateCallMediaState,
+  relayWebRTCSignal,
+  getActiveCallForUser,
+  handleRingTimeout,
+  handleUserDisconnected,
+  handleUserSocketConnected,
+};

@@ -3,6 +3,14 @@ const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sanitizeAttachments } = require('../utils/sanitize');
+const { emitToConversation, emitToUser } = require('../realtime/ioRegistry');
+
+const emitConversationEvent = (conversation, eventName, payload) => {
+  if (!conversation?._id) return;
+  emitToConversation(conversation._id, eventName, payload);
+  if (conversation.client) emitToUser(conversation.client, eventName, payload);
+  if (conversation.consultant) emitToUser(conversation.consultant, eventName, payload);
+};
 
 const isConversationParticipant = (conversation, user) => {
   if (!conversation || !user) return false;
@@ -86,6 +94,11 @@ const sendMessage = async (req, res, next) => {
 
     const savedMsg = updatedConversation.messages[updatedConversation.messages.length - 1];
     notifyMessageRecipients(updatedConversation, req.user, newMessage);
+    emitConversationEvent(updatedConversation, 'message:new', {
+      conversationId: String(updatedConversation._id),
+      message: savedMsg,
+      conversation: updatedConversation,
+    });
 
     return sendResponse(res, 201, 'Message sent.', {
       message: savedMsg,
@@ -126,6 +139,11 @@ const markConversationRead = async (req, res, next) => {
         }
       );
       modifiedCount = updateResult?.modifiedCount ?? unreadCount;
+      emitConversationEvent(conversation, 'conversation:read', {
+        conversationId: String(conversation._id),
+        readBy: String(req.user._id),
+        updatedCount: modifiedCount,
+      });
     }
 
     return sendResponse(res, 200, 'Conversation marked as read.', {
@@ -164,6 +182,11 @@ const deleteMessage = async (req, res, next) => {
       { _id: conversation._id },
       { $pull: { messages: { _id: msg._id } } }
     );
+
+    emitConversationEvent(conversation, 'message:deleted', {
+      conversationId: String(conversation._id),
+      messageId: String(req.params.messageId),
+    });
 
     return sendResponse(res, 200, 'Message deleted.', {
       deletedMessageId: req.params.messageId,

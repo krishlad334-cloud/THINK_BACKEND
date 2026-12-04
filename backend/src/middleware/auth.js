@@ -15,7 +15,12 @@ const extractBearerToken = (req) => {
   return match ? match[1] : null;
 };
 
-const resolveAuthenticatedSession = async (req, token) => {
+const resolveSessionFromCredentials = async ({
+  token,
+  headerSid = null,
+  tabSecret = null,
+  touchActivity = true,
+}) => {
   const secret = process.env.JWT_SECRET;
   if (!secret) {
     throw new AppError('Server JWT configuration error.', 500);
@@ -38,14 +43,12 @@ const resolveAuthenticatedSession = async (req, token) => {
     });
   }
 
-  const headerSid = extractHeaderSessionId(req);
-  const tabSecret = extractTabSecret(req);
   const validation = await validateSessionAccess({
     sid: decoded.sid,
     tabSecret,
     headerSid,
     decoded,
-    touchActivity: true,
+    touchActivity,
   });
 
   if (!validation.valid) {
@@ -63,6 +66,14 @@ const resolveAuthenticatedSession = async (req, token) => {
 
   return { user, session: validation.session, decoded };
 };
+
+const resolveAuthenticatedSession = async (req, token) =>
+  resolveSessionFromCredentials({
+    token,
+    headerSid: extractHeaderSessionId(req),
+    tabSecret: extractTabSecret(req),
+    touchActivity: true,
+  });
 
 const protect = async (req, _res, next) => {
   try {
@@ -134,6 +145,7 @@ const restrictTo = (...roles) => {
 
 module.exports = {
   extractBearerToken,
+  resolveSessionFromCredentials,
   protect,
   optionalProtect,
   restrictTo,

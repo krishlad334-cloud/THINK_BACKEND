@@ -92,8 +92,9 @@ All responses share `{ "success": boolean, "message": string, "data": any }`.
 - **`/api/uploads`**: `POST /`, `GET /:id` (also mounted directly at `GET /uploads/:id`)
 - **`/api/notifications`**: `GET /`, `PATCH /read-all`, `PATCH /:id/read`
 - **`/api/jobs`**: `GET /state`, `POST /:jobId/save`, `POST /:jobId/apply`
-- **`/api/calls`**: `GET /`, `POST /`, `PATCH /:id/end`
+- **`/api/calls`**: `GET /`, `GET /ice-servers`, `GET /active`, `GET /presence/:userId`, `GET /:id`, `POST /`, `POST /initiate`, `PATCH /:id/accept`, `PATCH /:id/reject`, `PATCH /:id/end`
 - **`/api/newsletter`**: `POST /`
+- **Real-Time Socket.IO (`/` on same HTTP port)**: JWT + tab-session authenticated WebSocket/polling signaling for audio/video calls (`call:initiate`, `call:incoming`, `call:ring-ack`, `call:ringing`, `call:accept`, `call:accepted`, `call:reject`, `call:rejected`, `call:end`, `call:ended`, `call:missed`, `call:busy`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:media-state`, `call:upgrade-request`, `call:upgrade-response`) and real-time chat (`message:new`, `message:deleted`, `conversation:read`, `typing:start`, `typing:stop`, `presence:update`).
 
 ---
 

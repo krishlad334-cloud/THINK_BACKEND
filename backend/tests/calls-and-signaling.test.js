@@ -1,0 +1,649 @@
+const { describe, it, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+const { validationResult } = require('express-validator');
+const { io: ioClient } = require('socket.io-client');
+
+const app = require('../src/app');
+const AuthSession = require('../src/models/AuthSession');
+const User = require('../src/models/User');
+const Conversation = require('../src/models/Conversation');
+const Thought = require('../src/models/Thought');
+const CallLog = require('../src/models/CallLog');
+const Notification = require('../src/models/Notification');
+const sessionManager = require('../src/utils/sessionManager');
+const { getWebRTCConfig } = require('../src/config/webrtc');
+const { initiateCallRules, rejectCallRules, endCallRules } = require('../src/validators');
+const callService = require('../src/services/callService');
+const callController = require('../src/controllers/callController');
+const { initSocketServer, closeSocketServer } = require('../src/realtime/socketServer');
+
+const originalMethods = [];
+const envSnapshot = { ...process.env };
+
+const stubMethod = (target, key, impl) => {
+  originalMethods.push({ target, key, original: target[key] });
+  target[key] = impl;
+};
+
+const createMockRes = () => ({
+  statusCode: 200,
+  body: null,
+  status(code) {
+    this.statusCode = code;
+    return this;
+  },
+  json(payload) {
+    this.body = payload;
+    return this;
+  },
+});
+
+const runValidationChain = async (rules, reqOverrides = {}) => {
+  const req = {
+    body: {},
+    params: {},
+    query: {},
+    headers: {},
+    ...reqOverrides,
+  };
+
+  let capturedError = null;
+  for (const middleware of rules) {
+    await new Promise((resolve) => {
+      middleware(req, {}, (err) => {
+        if (err) capturedError = err;
+        resolve();
+      });
+    });
+    if (capturedError) break;
+  }
+
+  return { req, error: capturedError, result: validationResult(req) };
+};
+
+const wrapDoc = (data) => {
+  const doc = {
+    ...data,
+    toJSON() {
+      const clone = { ...this };
+      delete clone.toJSON;
+      delete clone.save;
+      return clone;
+    },
+    async save() {
+      return this;
+    },
+  };
+  return doc;
+};
+
+const waitForSocketEvent = (socket, eventName, timeoutMs = 4000) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for socket event '${eventName}'`));
+    }, timeoutMs);
+    socket.once(eventName, (payload) => {
+      clearTimeout(timer);
+      resolve(payload);
+    });
+  });
+
+const emitWithAck = (socket, eventName, payload) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for ack on '${eventName}'`));
+    }, 4000);
+    socket.emit(eventName, payload, (response) => {
+      clearTimeout(timer);
+      resolve(response);
+    });
+  });
+
+afterEach(() => {
+  callService.clearAllCallTimers();
+  while (originalMethods.length > 0) {
+    const { target, key, original } = originalMethods.pop();
+    target[key] = original;
+  }
+  for (const key of Object.keys(process.env)) {
+    if (!(key in envSnapshot)) delete process.env[key];
+  }
+  Object.assign(process.env, envSnapshot);
+});
+
+describe('WebRTC ICE & Call Configuration', () => {
+  it('returns default STUN servers when no TURN env vars are configured', async () => {
+    delete process.env.TURN_URLS;
+    delete process.env.ICE_SERVERS_JSON;
+    delete process.env.METERED_TURN_API_KEY;
+
+    const config = await getWebRTCConfig();
+    assert.ok(Array.isArray(config.iceServers));
+    assert.ok(config.iceServers.length >= 1);
+    assert.equal(config.hasTurn, false);
+    assert.equal(config.ringTimeoutMs, 45000);
+  });
+
+  it('includes static TURN credentials and clamps ring timeout bounds', async () => {
+    process.env.TURN_URLS = 'turn:relay.example.com:3478,turns:relay.example.com:5349';
+    process.env.TURN_USERNAME = 'demo-user';
+    process.env.TURN_CREDENTIAL = 'demo-pass';
+    process.env.CALL_RING_TIMEOUT_MS = '60000';
+
+    const config = await getWebRTCConfig();
+    assert.equal(config.hasTurn, true);
+    assert.equal(config.ringTimeoutMs, 60000);
+    const turnEntry = config.iceServers.find(
+      (item) => Array.isArray(item.urls) && item.urls[0].startsWith('turn:')
+    );
+    assert.ok(turnEntry);
+    assert.equal(turnEntry.username, 'demo-user');
+    assert.equal(turnEntry.credential, 'demo-pass');
+  });
+
+  it('ignores malformed ICE_SERVERS_JSON safely without crashing', async () => {
+    process.env.ICE_SERVERS_JSON = '{not-valid-json';
+    const config = await getWebRTCConfig();
+    assert.ok(config.iceServers.length >= 1);
+    assert.equal(config.hasTurn, false);
+  });
+});
+
+describe('Call Validators', () => {
+  it('requires conversationId, thoughtId, or calleeId on initiateCallRules', async () => {
+    const { error } = await runValidationChain(initiateCallRules, {
+      body: { callType: 'video' },
+    });
+    assert.ok(error);
+    assert.equal(error.statusCode, 400);
+    assert.match(error.message, /conversationId, thoughtId, or calleeId is required/);
+
+    const okRes = await runValidationChain(initiateCallRules, {
+      body: {
+        conversationId: '507f1f77bcf86cd799439051',
+        callType: 'AUDIO',
+      },
+    });
+    assert.equal(okRes.error, null);
+    assert.equal(okRes.req.body.callType, 'audio');
+  });
+
+  it('validates call id and optional reason/duration on rejectCallRules & endCallRules', async () => {
+    const badReject = await runValidationChain(rejectCallRules, {
+      params: { id: 'not-a-mongo-id' },
+    });
+    assert.ok(badReject.error);
+    assert.equal(badReject.error.statusCode, 400);
+
+    const goodEnd = await runValidationChain(endCallRules, {
+      params: { id: '507f1f77bcf86cd799439051' },
+      body: { durationSeconds: 42, reason: 'completed' },
+    });
+    assert.equal(goodEnd.error, null);
+  });
+});
+
+describe('Call Service Lifecycle & Authorization', () => {
+  it('resolves peer cleanly from conversation and prevents self-calls or unauthorized users', async () => {
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const strangerId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const thoughtId = new mongoose.Types.ObjectId();
+
+    stubMethod(Conversation, 'findById', async () => ({
+      _id: convId,
+      thought: thoughtId,
+      client: clientId,
+      consultant: consultantId,
+    }));
+
+    stubMethod(User, 'findById', (id) => ({
+      select: async () => {
+        if (String(id) === String(consultantId)) {
+          return { _id: consultantId, name: 'Dr. Roy', role: 'consultant', avatar: '' };
+        }
+        if (String(id) === String(clientId)) {
+          return { _id: clientId, name: 'Asha', role: 'user', avatar: '' };
+        }
+        return null;
+      },
+    }));
+
+    const clientCalling = await callService.resolveConversationAndCallee({
+      callerUser: { _id: clientId, name: 'Asha', role: 'user' },
+      conversationId: String(convId),
+    });
+    assert.equal(String(clientCalling.calleeUser._id), String(consultantId));
+
+    const consultantCalling = await callService.resolveConversationAndCallee({
+      callerUser: { _id: consultantId, name: 'Dr. Roy', role: 'consultant' },
+      conversationId: String(convId),
+    });
+    assert.equal(String(consultantCalling.calleeUser._id), String(clientId));
+
+    await assert.rejects(
+      () =>
+        callService.resolveConversationAndCallee({
+          callerUser: { _id: strangerId, name: 'Stranger', role: 'user' },
+          conversationId: String(convId),
+        }),
+      (err) => err.statusCode === 403
+    );
+
+    await assert.rejects(
+      () =>
+        callService.resolveConversationAndCallee({
+          callerUser: { _id: clientId, name: 'Asha', role: 'user' },
+          calleeId: String(clientId),
+        }),
+      (err) => err.statusCode === 400 && err.data?.code === 'SELF_CALL_NOT_ALLOWED'
+    );
+  });
+
+  it('transitions call ringing -> active -> ended and records conversation call bubble', async () => {
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const thoughtId = new mongoose.Types.ObjectId();
+    const callId = new mongoose.Types.ObjectId();
+
+    let storedCall = null;
+    let pushedChatMessage = null;
+
+    stubMethod(Conversation, 'findById', async () => ({
+      _id: convId,
+      thought: thoughtId,
+      client: clientId,
+      consultant: consultantId,
+    }));
+    stubMethod(User, 'findById', () => ({
+      select: async () => ({ _id: consultantId, name: 'Dr. Roy', role: 'consultant', avatar: '' }),
+    }));
+    stubMethod(CallLog, 'updateMany', async () => ({ modifiedCount: 0 }));
+    stubMethod(CallLog, 'findOne', async (query) => {
+      if (query?.status?.$in) return null;
+      return storedCall;
+    });
+    stubMethod(CallLog, 'create', async (payload) => {
+      storedCall = wrapDoc({ _id: callId, ...payload });
+      return storedCall;
+    });
+    stubMethod(CallLog, 'findOneAndUpdate', async (filter, update) => {
+      if (storedCall && String(storedCall._id) === String(filter._id) && storedCall.status === filter.status) {
+        Object.assign(storedCall, update.$set);
+        return storedCall;
+      }
+      return null;
+    });
+    stubMethod(Conversation, 'findByIdAndUpdate', (_id, update) => ({
+      populate: async () => {
+        pushedChatMessage = update.$push.messages;
+        return {
+          _id: convId,
+          client: clientId,
+          consultant: consultantId,
+          messages: [pushedChatMessage],
+        };
+      },
+    }));
+
+    const initResult = await callService.initiateCallSession({
+      callerUser: { _id: clientId, name: 'Asha', role: 'user', avatar: '' },
+      conversationId: String(convId),
+      callType: 'video',
+    });
+    assert.equal(initResult.busy, false);
+    assert.equal(initResult.call.status, 'ringing');
+
+    const acceptResult = await callService.acceptCallSession({
+      callId: String(callId),
+      user: { _id: consultantId, name: 'Dr. Roy', role: 'consultant', avatar: '' },
+    });
+    assert.equal(acceptResult.call.status, 'active');
+    assert.ok(acceptResult.call.acceptedAt);
+
+    // Simulate 15 seconds elapsed since acceptance
+    storedCall.acceptedAt = new Date(Date.now() - 15000);
+
+    const endResult = await callService.endCallSession({
+      callId: String(callId),
+      user: { _id: clientId, name: 'Asha', role: 'user', avatar: '' },
+    });
+    assert.equal(endResult.call.status, 'ended');
+    assert.ok(endResult.call.durationSeconds >= 14);
+    assert.ok(pushedChatMessage);
+    assert.equal(pushedChatMessage.messageType, 'call');
+    assert.equal(pushedChatMessage.callEvent.status, 'ended');
+    assert.match(pushedChatMessage.text, /Video call/);
+  });
+
+  it('marks unanswered call as missed on ring timeout and notifies callee', async () => {
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const callId = new mongoose.Types.ObjectId();
+
+    const ringingCall = wrapDoc({
+      _id: callId,
+      caller: clientId,
+      callee: consultantId,
+      conversation: convId,
+      callerName: 'Asha',
+      callType: 'audio',
+      status: 'ringing',
+      durationSeconds: 0,
+    });
+
+    let createdNotif = null;
+    let pushedChatMessage = null;
+
+    stubMethod(CallLog, 'findOneAndUpdate', async (_filter, update) => {
+      Object.assign(ringingCall, update.$set);
+      return ringingCall;
+    });
+    stubMethod(Conversation, 'findByIdAndUpdate', (_id, update) => ({
+      populate: async () => {
+        pushedChatMessage = update.$push.messages;
+        return {
+          _id: convId,
+          client: clientId,
+          consultant: consultantId,
+          messages: [pushedChatMessage],
+        };
+      },
+    }));
+    stubMethod(Notification, 'create', async (doc) => {
+      createdNotif = doc;
+      return doc;
+    });
+
+    const missed = await callService.handleRingTimeout(String(callId));
+    assert.equal(missed.status, 'missed');
+    assert.equal(missed.endReason, 'missed_timeout');
+    assert.equal(pushedChatMessage.text, 'Missed audio call');
+    assert.equal(pushedChatMessage.isRead, false);
+    assert.equal(createdNotif.type, 'missed_call');
+    assert.equal(String(createdNotif.recipient), String(consultantId));
+  });
+
+  it('returns 409 CALLEE_BUSY via controller when recipient is already in another call', async () => {
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+
+    stubMethod(Conversation, 'findById', async () => ({
+      _id: convId,
+      thought: new mongoose.Types.ObjectId(),
+      client: clientId,
+      consultant: consultantId,
+    }));
+    stubMethod(User, 'findById', () => ({
+      select: async () => ({ _id: consultantId, name: 'Dr. Roy', role: 'consultant', avatar: '' }),
+    }));
+    stubMethod(CallLog, 'updateMany', async () => ({ modifiedCount: 0 }));
+    stubMethod(CallLog, 'findOne', async (query) => {
+      if (query?.$or?.some((part) => String(part.caller) === String(consultantId))) {
+        return { _id: new mongoose.Types.ObjectId(), status: 'active' };
+      }
+      return null;
+    });
+    stubMethod(CallLog, 'create', async (payload) => wrapDoc({ _id: new mongoose.Types.ObjectId(), ...payload }));
+    stubMethod(Conversation, 'findByIdAndUpdate', () => ({
+      populate: async () => null,
+    }));
+    stubMethod(Notification, 'create', async (doc) => doc);
+
+    const res = createMockRes();
+    let nextErr = null;
+    await callController.initiateCall(
+      {
+        user: { _id: clientId, name: 'Asha', role: 'user', avatar: '' },
+        body: { conversationId: String(convId), callType: 'audio' },
+      },
+      res,
+      (err) => {
+        nextErr = err;
+      }
+    );
+
+    assert.ok(nextErr);
+    assert.equal(nextErr.statusCode, 409);
+    assert.equal(nextErr.data.code, 'CALLEE_BUSY');
+  });
+});
+
+describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
+  it('authenticates sessions and relays full WhatsApp-style video call flow', async () => {
+    process.env.JWT_SECRET = 'test_socket_secret_key_for_webrtc_signaling_123456';
+
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const thoughtId = new mongoose.Types.ObjectId();
+    const callId = new mongoose.Types.ObjectId();
+
+    const clientSid = '1'.repeat(48);
+    const consultantSid = '2'.repeat(48);
+    const clientSecret = 'client-tab-secret-1234567890';
+    const consultantSecret = 'consultant-tab-secret-1234567890';
+
+    const clientToken = jwt.sign({ id: String(clientId), role: 'user', sid: clientSid }, process.env.JWT_SECRET);
+    const consultantToken = jwt.sign(
+      { id: String(consultantId), role: 'consultant', sid: consultantSid },
+      process.env.JWT_SECRET
+    );
+
+    const clientUser = { _id: clientId, name: 'Client Asha', role: 'user', avatar: '' };
+    const consultantUser = { _id: consultantId, name: 'Consultant Roy', role: 'consultant', avatar: '' };
+
+    let storedCall = null;
+
+    stubMethod(AuthSession, 'findOne', async ({ sid }) => {
+      if (sid === clientSid) {
+        return {
+          _id: new mongoose.Types.ObjectId(),
+          sid: clientSid,
+          user: clientId,
+          tabBound: true,
+          tabSecretHash: sessionManager.hashTabSecret(clientSecret),
+          isActive: true,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 60000),
+          lastActivityAt: new Date(),
+        };
+      }
+      if (sid === consultantSid) {
+        return {
+          _id: new mongoose.Types.ObjectId(),
+          sid: consultantSid,
+          user: consultantId,
+          tabBound: true,
+          tabSecretHash: sessionManager.hashTabSecret(consultantSecret),
+          isActive: true,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 60000),
+          lastActivityAt: new Date(),
+        };
+      }
+      return null;
+    });
+
+    stubMethod(User, 'findById', (id) => {
+      const resolveUser = async () => {
+        if (String(id) === String(clientId)) return clientUser;
+        if (String(id) === String(consultantId)) return consultantUser;
+        return null;
+      };
+      const promise = resolveUser();
+      promise.select = async () => resolveUser();
+      return promise;
+    });
+
+    stubMethod(Conversation, 'find', () => ({
+      select: () => ({
+        lean: async () => [{ _id: convId, client: clientId, consultant: consultantId }],
+      }),
+    }));
+    stubMethod(Conversation, 'findById', async () => ({
+      _id: convId,
+      thought: thoughtId,
+      client: clientId,
+      consultant: consultantId,
+    }));
+    stubMethod(Conversation, 'findByIdAndUpdate', (_id, update) => ({
+      populate: async () => ({
+        _id: convId,
+        client: clientId,
+        consultant: consultantId,
+        messages: [update.$push.messages],
+      }),
+    }));
+
+    stubMethod(CallLog, 'updateMany', async () => ({ modifiedCount: 0 }));
+    stubMethod(CallLog, 'find', () => ({
+      sort: async () => (storedCall && ['ringing', 'active'].includes(storedCall.status) ? [storedCall] : []),
+    }));
+    stubMethod(CallLog, 'findOne', async (query) => {
+      if (query?.status?.$in) return null;
+      if (storedCall && String(query?._id) === String(storedCall._id)) return storedCall;
+      return null;
+    });
+    stubMethod(CallLog, 'findById', async (id) =>
+      storedCall && String(id) === String(storedCall._id) ? storedCall : null
+    );
+    stubMethod(CallLog, 'create', async (payload) => {
+      storedCall = wrapDoc({ _id: callId, ...payload });
+      return storedCall;
+    });
+    stubMethod(CallLog, 'findOneAndUpdate', async (filter, update) => {
+      if (storedCall && String(storedCall._id) === String(filter._id) && storedCall.status === filter.status) {
+        Object.assign(storedCall, update.$set);
+        return storedCall;
+      }
+      return null;
+    });
+
+    const server = http.createServer(app);
+    const io = initSocketServer(server);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let clientSocket;
+    let consultantSocket;
+    let unauthSocket;
+
+    try {
+      // 1. Unauthenticated connection must be rejected
+      unauthSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        reconnection: false,
+      });
+      const connectErr = await new Promise((resolve) => {
+        unauthSocket.once('connect_error', resolve);
+      });
+      assert.match(connectErr.message, /Authentication required/);
+
+      // 2. Connect Client & Consultant
+      clientSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: clientToken, sid: clientSid, tabSecret: clientSecret },
+        reconnection: false,
+      });
+      consultantSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: consultantToken, sid: consultantSid, tabSecret: consultantSecret },
+        reconnection: false,
+      });
+
+      await Promise.all([
+        waitForSocketEvent(clientSocket, 'connect'),
+        waitForSocketEvent(consultantSocket, 'connect'),
+      ]);
+
+      // 3. Client initiates video call -> Consultant receives call:incoming, Client receives call:ringing
+      const incomingPromise = waitForSocketEvent(consultantSocket, 'call:incoming');
+      const ringingPromise = waitForSocketEvent(clientSocket, 'call:ringing');
+
+      const initAck = await emitWithAck(clientSocket, 'call:initiate', {
+        conversationId: String(convId),
+        callType: 'video',
+      });
+      assert.equal(initAck.success, true);
+      assert.equal(initAck.data.calleeOnline, true);
+
+      const [incomingPayload, ringingPayload] = await Promise.all([incomingPromise, ringingPromise]);
+      assert.equal(incomingPayload.callId, String(callId));
+      assert.equal(incomingPayload.callType, 'video');
+      assert.equal(incomingPayload.caller.name, 'Client Asha');
+      assert.equal(ringingPayload.callId, String(callId));
+
+      // 4. Consultant accepts call -> Client receives call:accepted
+      const acceptedPromise = waitForSocketEvent(clientSocket, 'call:accepted');
+      const acceptAck = await emitWithAck(consultantSocket, 'call:accept', {
+        callId: String(callId),
+      });
+      assert.equal(acceptAck.success, true);
+      const acceptedPayload = await acceptedPromise;
+      assert.equal(acceptedPayload.callId, String(callId));
+
+      // 5. WebRTC SDP Offer / Answer / ICE Candidate & Media Toggle Relay
+      const offerPromise = waitForSocketEvent(consultantSocket, 'call:offer');
+      const offerAck = await emitWithAck(clientSocket, 'call:offer', {
+        callId: String(callId),
+        sdp: { type: 'offer', sdp: 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n' },
+      });
+      assert.equal(offerAck.success, true);
+      const relayedOffer = await offerPromise;
+      assert.equal(relayedOffer.sdp.type, 'offer');
+
+      const answerPromise = waitForSocketEvent(clientSocket, 'call:answer');
+      const answerAck = await emitWithAck(consultantSocket, 'call:answer', {
+        callId: String(callId),
+        sdp: { type: 'answer', sdp: 'v=0\r\no=- 456 2 IN IP4 127.0.0.1\r\n' },
+      });
+      assert.equal(answerAck.success, true);
+      const relayedAnswer = await answerPromise;
+      assert.equal(relayedAnswer.sdp.type, 'answer');
+
+      const icePromise = waitForSocketEvent(consultantSocket, 'call:ice-candidate');
+      await emitWithAck(clientSocket, 'call:ice-candidate', {
+        callId: String(callId),
+        candidate: { candidate: 'candidate:1 1 UDP 2122252543 192.168.1.2 54321 typ host' },
+      });
+      const relayedIce = await icePromise;
+      assert.match(relayedIce.candidate.candidate, /^candidate:1/);
+
+      const mediaPromise = waitForSocketEvent(consultantSocket, 'call:media-state');
+      await emitWithAck(clientSocket, 'call:media-state', {
+        callId: String(callId),
+        audioEnabled: false,
+        videoEnabled: true,
+      });
+      const relayedMedia = await mediaPromise;
+      assert.equal(relayedMedia.audioEnabled, false);
+      assert.equal(relayedMedia.videoEnabled, true);
+
+      // 6. Client ends call -> Consultant receives call:ended
+      const endedPromise = waitForSocketEvent(consultantSocket, 'call:ended');
+      const endAck = await emitWithAck(clientSocket, 'call:end', {
+        callId: String(callId),
+        durationSeconds: 30,
+      });
+      assert.equal(endAck.success, true);
+      const endedPayload = await endedPromise;
+      assert.equal(endedPayload.status, 'ended');
+      assert.equal(endedPayload.durationSeconds, 30);
+    } finally {
+      if (unauthSocket) unauthSocket.disconnect();
+      if (clientSocket) clientSocket.disconnect();
+      if (consultantSocket) consultantSocket.disconnect();
+      await closeSocketServer(io);
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});

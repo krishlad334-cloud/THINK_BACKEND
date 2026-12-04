@@ -1,3 +1,4 @@
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const dotenv = require('dotenv');
@@ -9,6 +10,7 @@ dotenv.config();
 const app = require('./app');
 const connectDB = require('./config/db');
 const { validateStartupEnv } = require('./config/env');
+const { initSocketServer, closeSocketServer } = require('./realtime/socketServer');
 
 const DB_MAX_RETRIES = 5;
 const DB_RETRY_DELAY_MS = 5000;
@@ -25,6 +27,7 @@ try {
 const { port: PORT, host: HOST, nodeEnv } = startupConfig;
 
 let server;
+let ioServer = null;
 let retryTimer = null;
 let isShuttingDown = false;
 
@@ -53,6 +56,9 @@ const shutdown = async (signal, exitCode = 0) => {
   }
 
   console.log(`\nReceived ${signal}. Shutting down gracefully...`);
+
+  await closeSocketServer(ioServer).catch(() => {});
+  ioServer = null;
 
   if (server) {
     const forceTimer = setTimeout(() => {
@@ -102,10 +108,14 @@ const connectWithRetry = async (attempt = 1) => {
 };
 
 const startServer = () => {
-  server = app.listen(PORT, HOST, () => {
+  server = http.createServer(app);
+  ioServer = initSocketServer(server);
+
+  server.listen(PORT, HOST, () => {
     console.log(`OverThink backend listening on http://${HOST}:${PORT} (${nodeEnv})`);
     console.log(`Local access: http://localhost:${PORT}`);
     console.log(`Health check: http://localhost:${PORT}/api/health`);
+    console.log(`Socket.IO signaling ready on ws://localhost:${PORT}`);
 
     if (nodeEnv !== 'production') {
       getLanAddresses().forEach((ip) => {

@@ -1,11 +1,45 @@
 const mongoose = require('mongoose');
 
+const CALL_STATUSES = [
+  'ringing',
+  'active',
+  'ended',
+  'rejected',
+  'missed',
+  'cancelled',
+  'busy',
+  'failed',
+];
+
+const mediaStateSchema = new mongoose.Schema(
+  {
+    audioEnabled: { type: Boolean, default: true },
+    videoEnabled: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
 const callLogSchema = new mongoose.Schema(
   {
     caller: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true,
+    },
+    callee: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    participants: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: 'User',
+      default: [],
+    },
+    conversation: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Conversation',
+      default: null,
     },
     thought: {
       type: mongoose.Schema.Types.ObjectId,
@@ -15,6 +49,28 @@ const callLogSchema = new mongoose.Schema(
     thoughtIdRaw: {
       type: String,
       trim: true,
+      default: '',
+    },
+    callerName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    callerAvatar: {
+      type: String,
+      trim: true,
+      maxlength: [1000000, 'Caller avatar payload is too large'],
+      default: '',
+    },
+    calleeName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    calleeAvatar: {
+      type: String,
+      trim: true,
+      maxlength: [1000000, 'Callee avatar payload is too large'],
       default: '',
     },
     participantName: {
@@ -35,18 +91,45 @@ const callLogSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['active', 'ended'],
+      enum: CALL_STATUSES,
       default: 'active',
     },
     startedAt: {
       type: Date,
       default: Date.now,
     },
+    acceptedAt: {
+      type: Date,
+      default: null,
+    },
     endedAt: {
       type: Date,
       default: null,
     },
+    endedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    endReason: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     durationSeconds: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    callerMedia: {
+      type: mediaStateSchema,
+      default: () => ({ audioEnabled: true, videoEnabled: true }),
+    },
+    calleeMedia: {
+      type: mediaStateSchema,
+      default: () => ({ audioEnabled: true, videoEnabled: true }),
+    },
+    iceRestartCount: {
       type: Number,
       min: 0,
       default: 0,
@@ -64,5 +147,9 @@ const callLogSchema = new mongoose.Schema(
 );
 
 callLogSchema.index({ caller: 1, startedAt: -1 });
+callLogSchema.index({ participants: 1, startedAt: -1 });
+callLogSchema.index({ callee: 1, status: 1, startedAt: -1 });
+callLogSchema.index({ conversation: 1, startedAt: -1 });
 
 module.exports = mongoose.model('CallLog', callLogSchema);
+module.exports.CALL_STATUSES = CALL_STATUSES;
