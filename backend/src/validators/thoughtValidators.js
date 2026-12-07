@@ -90,28 +90,28 @@ const createThoughtRules = [
 
 const listThoughtsRules = [
   query('page')
-    .optional()
+    .optional({ values: 'falsy' })
     .isInt({ min: 1, max: 10000 })
     .withMessage('Page must be between 1 and 10000')
     .toInt(),
   query('limit')
-    .optional()
+    .optional({ values: 'falsy' })
     .isInt({ min: 1, max: 100 })
     .withMessage('Limit must be between 1 and 100')
     .toInt(),
   query('status')
-    .optional()
+    .optional({ values: 'falsy' })
     .trim()
     .toLowerCase()
     .isIn(THOUGHT_STATUSES)
     .withMessage(`Status must be one of: ${THOUGHT_STATUSES.join(', ')}`),
   query('category')
-    .optional()
+    .optional({ values: 'falsy' })
     .customSanitizer(normalizeCategory)
     .isIn(THOUGHT_CATEGORIES)
     .withMessage(`Category must be one of: ${THOUGHT_CATEGORIES.join(', ')}`),
   query('solverType')
-    .optional()
+    .optional({ values: 'falsy' })
     .trim()
     .toLowerCase()
     .isIn(SOLVER_TYPES)

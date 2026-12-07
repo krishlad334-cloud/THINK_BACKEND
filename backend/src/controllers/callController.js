@@ -30,14 +30,26 @@ const getCalls = async (req, res, next) => {
       filter.thought = String(req.query.thoughtId);
     }
 
+    const rawPage = Number(req.query.page);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
     const rawLimit = Number(req.query.limit);
     const limit =
       Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.round(rawLimit)) : 50;
+    const skip = (page - 1) * limit;
 
-    const calls = await CallLog.find(filter).sort({ startedAt: -1 }).limit(limit);
+    const [calls, total] = await Promise.all([
+      CallLog.find(filter).sort({ startedAt: -1 }).skip(skip).limit(limit),
+      CallLog.countDocuments(filter),
+    ]);
 
     return sendResponse(res, 200, 'Call logs fetched successfully.', {
       calls,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
     });
   } catch (err) {
     return next(err);

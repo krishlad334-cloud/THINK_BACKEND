@@ -139,6 +139,25 @@ const callLogSchema = new mongoose.Schema(
     timestamps: true,
     toJSON: {
       transform: (_doc, ret) => {
+        if (!ret.id && ret._id) {
+          ret.id = String(ret._id);
+        }
+        if (!ret.callerId && ret.caller) {
+          ret.callerId = String(ret.caller._id || ret.caller);
+        }
+        if (!ret.calleeId && ret.callee) {
+          ret.calleeId = String(ret.callee._id || ret.callee);
+        }
+        if (!ret.conversationId && ret.conversation) {
+          ret.conversationId = String(ret.conversation._id || ret.conversation);
+        }
+        if (!ret.thoughtId) {
+          if (ret.thought) {
+            ret.thoughtId = String(ret.thought._id || ret.thought);
+          } else if (ret.thoughtIdRaw) {
+            ret.thoughtId = String(ret.thoughtIdRaw);
+          }
+        }
         delete ret.__v;
         return ret;
       },

@@ -122,6 +122,18 @@ const updateProfileRules = [
     .isArray()
     .withMessage('Certifications must be an array'),
   body('portfolio').optional({ values: 'null' }).isArray().withMessage('Portfolio must be an array'),
+  body('savedThoughts')
+    .optional({ values: 'null' })
+    .isArray()
+    .withMessage('savedThoughts must be an array'),
+  body('savedJobIds')
+    .optional({ values: 'null' })
+    .isArray()
+    .withMessage('savedJobIds must be an array'),
+  body('mutedThoughtIds')
+    .optional({ values: 'null' })
+    .isArray()
+    .withMessage('mutedThoughtIds must be an array'),
   body('preferences')
     .optional({ values: 'null' })
     .isObject()

@@ -46,7 +46,19 @@ const reactMessageRules = [
     .isString()
     .withMessage('Emoji must be a string')
     .isLength({ max: 32 })
-    .withMessage('Emoji cannot exceed 32 characters'),
+    .withMessage('Emoji cannot exceed 32 characters')
+    .custom((value) => {
+      if (
+        value.startsWith('$') ||
+        value.includes('.') ||
+        value === '__proto__' ||
+        value === 'constructor' ||
+        value === 'prototype'
+      ) {
+        throw new Error('Invalid reaction emoji');
+      }
+      return true;
+    }),
   handleValidation,
 ];
 

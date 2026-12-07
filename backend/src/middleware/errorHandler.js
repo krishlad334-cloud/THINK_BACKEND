@@ -57,11 +57,13 @@ const errorHandler = (err, _req, res, _next) => {
   if (err.name === 'JsonWebTokenError') {
     statusCode = 401;
     message = 'Invalid authentication token. Please log in again.';
+    data = data || { code: 'JWT_INVALID' };
   }
 
   if (err.name === 'TokenExpiredError') {
     statusCode = 401;
     message = 'Your authentication token has expired. Please log in again.';
+    data = data || { code: 'JWT_EXPIRED' };
   }
 
   if (typeof message === 'string' && message.startsWith('CORS policy:')) {

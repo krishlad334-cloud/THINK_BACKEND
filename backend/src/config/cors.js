@@ -53,7 +53,7 @@ const parseAllowedOrigins = () => {
   const configured = String(process.env.CLIENT_URL || '')
     .split(',')
     .map(normalizeOriginEntry)
-    .filter(Boolean);
+    .filter((entry) => entry && entry !== '*');
 
   const renderExternalUrl = normalizeOriginEntry(process.env.RENDER_EXTERNAL_URL || '');
 
@@ -79,7 +79,7 @@ const isOriginAllowed = (origin) => {
   const normalizedOrigin = normalizeOriginEntry(origin);
   const allowedOrigins = parseAllowedOrigins();
 
-  if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
+  if (allowedOrigins.includes(normalizedOrigin)) {
     return true;
   }
 
