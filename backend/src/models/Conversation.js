@@ -82,9 +82,7 @@ const messageSchema = new mongoose.Schema(
       default: null,
     },
     forwardedFrom: {
-      type: String,
-      trim: true,
-      maxlength: 200,
+      type: mongoose.Schema.Types.Mixed,
       default: null,
     },
     starredBy: {

@@ -76,9 +76,33 @@ const sanitizeReplyTo = (replyTo) => {
 };
 
 const sanitizeForwardedFrom = (forwardedFrom) => {
-  if (typeof forwardedFrom !== 'string') return null;
-  const trimmed = forwardedFrom.trim().slice(0, 200);
-  return trimmed || null;
+  if (typeof forwardedFrom === 'string') {
+    const trimmed = forwardedFrom.trim().slice(0, 200);
+    return trimmed || null;
+  }
+
+  if (forwardedFrom && typeof forwardedFrom === 'object' && !Array.isArray(forwardedFrom)) {
+    const rawId = forwardedFrom.id ?? forwardedFrom._id ?? '';
+    const id =
+      typeof rawId === 'string' || typeof rawId === 'number'
+        ? String(rawId).trim().slice(0, 120)
+        : '';
+    const senderName =
+      typeof forwardedFrom.senderName === 'string'
+        ? forwardedFrom.senderName.trim().slice(0, 120)
+        : '';
+
+    if (!id && !senderName) {
+      return null;
+    }
+
+    return {
+      ...(id ? { id } : {}),
+      ...(senderName ? { senderName } : {}),
+    };
+  }
+
+  return null;
 };
 
 module.exports = {

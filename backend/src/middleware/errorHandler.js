@@ -73,6 +73,10 @@ const errorHandler = (err, _req, res, _next) => {
   if (statusCode >= 500) {
     if (process.env.NODE_ENV === 'production') {
       console.error('[Server Error]', err.message);
+      if (!err.isOperational) {
+        message = 'Internal server error. Please try again later.';
+        data = null;
+      }
     } else {
       console.error('[Server Error]', err);
     }

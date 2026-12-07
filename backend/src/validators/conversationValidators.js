@@ -28,11 +28,39 @@ const sendMessageRules = [
     }),
   body('forwardedFrom')
     .optional({ values: 'null' })
-    .isString()
-    .withMessage('forwardedFrom must be a string')
-    .trim()
-    .isLength({ max: 200 })
-    .withMessage('forwardedFrom cannot exceed 200 characters'),
+    .custom((value) => {
+      if (typeof value === 'string') {
+        if (value.trim().length > 200) {
+          throw new Error('forwardedFrom cannot exceed 200 characters');
+        }
+        return true;
+      }
+
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const rawId = value.id ?? value._id;
+        if (
+          rawId !== undefined &&
+          rawId !== null &&
+          typeof rawId !== 'string' &&
+          typeof rawId !== 'number'
+        ) {
+          throw new Error('forwardedFrom.id must be a string');
+        }
+        if (
+          value.senderName !== undefined &&
+          value.senderName !== null &&
+          typeof value.senderName !== 'string'
+        ) {
+          throw new Error('forwardedFrom.senderName must be a string');
+        }
+        if (typeof value.senderName === 'string' && value.senderName.trim().length > 120) {
+          throw new Error('forwardedFrom.senderName cannot exceed 120 characters');
+        }
+        return true;
+      }
+
+      throw new Error('forwardedFrom must be a string or metadata object');
+    }),
   handleValidation,
 ];
 
