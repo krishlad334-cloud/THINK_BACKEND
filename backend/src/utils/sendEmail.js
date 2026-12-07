@@ -279,7 +279,45 @@ const sendThoughtAnsweredEmail = async ({
   });
 };
 
+const sendPasswordResetOtpEmail = async ({
+  to,
+  name,
+  otp,
+  expiresInMinutes = 10,
+}) => {
+  const safeName = String(name || 'there');
+  const safeOtp = String(otp || '');
+
+  return sendEmail({
+    to,
+    subject: 'Your OverThink Password Reset Code',
+    context: 'password reset OTP',
+    text: [
+      `Hi ${safeName},`,
+      '',
+      `Your OverThink password reset verification code is: ${safeOtp}`,
+      `This code expires in ${expiresInMinutes} minutes.`,
+      '',
+      'If you did not request a password reset, you can safely ignore this email.',
+      '— OverThink Team',
+    ].join('\n'),
+    html: `
+      <div style="font-family: Inter, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #0A0816; color: #F5F3FF; border-radius: 16px;">
+        <h2 style="margin: 0 0 12px; color: #5EEAD4;">Password Reset Verification</h2>
+        <p style="margin: 0 0 16px; color: #CBD5E1;">Hi ${escapeHtml(safeName)},</p>
+        <p style="margin: 0 0 16px; color: #E2E8F0;">Use the 6-digit code below to reset your OverThink password:</p>
+        <div style="margin: 0 0 18px; padding: 16px; background: #15122B; border: 1px solid #4C4585; border-radius: 12px; text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #FFFFFF;">
+          ${escapeHtml(safeOtp)}
+        </div>
+        <p style="margin: 0 0 8px; font-size: 13px; color: #94A3B8;">This code expires in ${expiresInMinutes} minutes.</p>
+        <p style="margin: 0; font-size: 12px; color: #64748B;">If you did not request this reset, please ignore this email.</p>
+      </div>
+    `,
+  });
+};
+
 module.exports = {
   sendEmail,
   sendThoughtAnsweredEmail,
+  sendPasswordResetOtpEmail,
 };

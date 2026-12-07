@@ -76,6 +76,15 @@ const createThoughtRules = [
     .optional({ values: 'null' })
     .isArray()
     .withMessage('attachments must be an array'),
+  body('preferredConsultantId')
+    .optional({ values: 'null' })
+    .custom((value) => {
+      if (value === '' || value === null || value === undefined) return true;
+      if (!/^[a-fA-F0-9]{24}$/.test(String(value).trim())) {
+        throw new Error('Invalid preferredConsultantId format');
+      }
+      return true;
+    }),
   handleValidation,
 ];
 

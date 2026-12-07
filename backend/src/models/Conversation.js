@@ -1,5 +1,16 @@
 const mongoose = require('mongoose');
 
+const replyToSchema = new mongoose.Schema(
+  {
+    id: { type: String, trim: true, default: '' },
+    senderId: { type: String, trim: true, default: '' },
+    senderName: { type: String, trim: true, default: '' },
+    text: { type: String, trim: true, maxlength: 4000, default: '' },
+    hasAttachments: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
 const messageSchema = new mongoose.Schema(
   {
     sender: {
@@ -66,8 +77,44 @@ const messageSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    replyTo: {
+      type: replyToSchema,
+      default: null,
+    },
+    forwardedFrom: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: null,
+    },
+    starredBy: {
+      type: [String],
+      default: [],
+    },
+    reactions: {
+      type: Map,
+      of: [String],
+      default: {},
+    },
+    hiddenFor: {
+      type: [String],
+      default: [],
+    },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: {
+      flattenMaps: true,
+      transform: (_doc, ret) => {
+        if (ret.reactions instanceof Map) {
+          ret.reactions = Object.fromEntries(ret.reactions);
+        } else if (!ret.reactions || typeof ret.reactions !== 'object') {
+          ret.reactions = {};
+        }
+        return ret;
+      },
+    },
+  }
 );
 
 const conversationSchema = new mongoose.Schema(
@@ -121,6 +168,7 @@ const conversationSchema = new mongoose.Schema(
   {
     timestamps: true,
     toJSON: {
+      flattenMaps: true,
       transform: (_doc, ret) => {
         delete ret.__v;
         return ret;

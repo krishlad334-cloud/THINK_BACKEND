@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const AuthSession = require('../models/AuthSession');
@@ -6,6 +7,7 @@ const Thought = require('../models/Thought');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sanitizeStringArray } = require('../utils/sanitize');
+const { sendPasswordResetOtpEmail } = require('../utils/sendEmail');
 const {
   sanitizeServices,
   sanitizeExperience,
@@ -218,17 +220,115 @@ const login = async (req, res, next) => {
   }
 };
 
+const PASSWORD_RESET_OTP_TTL_MS = 10 * 60 * 1000;
+const PASSWORD_RESET_OTP_MAX_ATTEMPTS = 5;
+
+const hashPasswordResetOtp = (email, otp) =>
+  crypto
+    .createHash('sha256')
+    .update(`${String(email || '').trim().toLowerCase()}:${String(otp || '').trim()}:${process.env.JWT_SECRET || 'overthink-otp'}`)
+    .digest('hex');
+
+const otpHashesMatch = (storedHash, candidateHash) => {
+  if (!storedHash || !candidateHash || storedHash.length !== candidateHash.length) {
+    return false;
+  }
+  try {
+    return crypto.timingSafeEqual(
+      Buffer.from(storedHash, 'hex'),
+      Buffer.from(candidateHash, 'hex')
+    );
+  } catch {
+    return false;
+  }
+};
+
+const clearUserResetOtpFields = (user) => {
+  user.resetPasswordOtpHash = null;
+  user.resetPasswordOtpExpiresAt = null;
+  user.resetPasswordOtpAttempts = 0;
+};
+
+const sendPasswordResetOtp = async (req, res, next) => {
+  try {
+    const normalizedEmail = req.body.email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail }).select(
+      '+resetPasswordOtpHash +resetPasswordOtpExpiresAt +resetPasswordOtpAttempts'
+    );
+
+    if (user) {
+      const otp = String(crypto.randomInt(100000, 1000000));
+      user.resetPasswordOtpHash = hashPasswordResetOtp(normalizedEmail, otp);
+      user.resetPasswordOtpExpiresAt = new Date(Date.now() + PASSWORD_RESET_OTP_TTL_MS);
+      user.resetPasswordOtpAttempts = 0;
+      await user.save();
+
+      await sendPasswordResetOtpEmail({
+        to: user.email,
+        name: user.name,
+        otp,
+        expiresInMinutes: 10,
+      });
+    }
+
+    return sendResponse(
+      res,
+      200,
+      'If an account exists with that email, a 6-digit verification code has been sent.',
+      { sent: true, expiresInMinutes: 10 }
+    );
+  } catch (err) {
+    return next(err);
+  }
+};
+
 const resetPassword = async (req, res, next) => {
   try {
     const normalizedEmail = req.body.email.trim().toLowerCase();
+    const cleanOtp = String(req.body.otp || '').trim();
     const cleanMobile = String(req.body.mobile || '').replace(/\D/g, '');
     const { newPassword } = req.body;
 
-    const user = await User.findOne({ email: normalizedEmail }).select('+password');
-    if (!user || !user.mobile || user.mobile !== cleanMobile) {
-      return next(
-        new AppError('Email address and registered mobile number do not match our records.', 400)
+    let user;
+    if (cleanOtp) {
+      user = await User.findOne({ email: normalizedEmail }).select(
+        '+password +resetPasswordOtpHash +resetPasswordOtpExpiresAt +resetPasswordOtpAttempts'
       );
+
+      if (!user || !user.resetPasswordOtpHash || !user.resetPasswordOtpExpiresAt) {
+        return next(new AppError('Invalid or expired verification code.', 400));
+      }
+
+      if (new Date(user.resetPasswordOtpExpiresAt).getTime() < Date.now()) {
+        clearUserResetOtpFields(user);
+        await user.save();
+        return next(new AppError('Verification code has expired. Please request a new one.', 400));
+      }
+
+      if ((user.resetPasswordOtpAttempts || 0) >= PASSWORD_RESET_OTP_MAX_ATTEMPTS) {
+        clearUserResetOtpFields(user);
+        await user.save();
+        return next(
+          new AppError('Too many invalid verification attempts. Please request a new code.', 429)
+        );
+      }
+
+      const candidateHash = hashPasswordResetOtp(normalizedEmail, cleanOtp);
+      if (!otpHashesMatch(user.resetPasswordOtpHash, candidateHash)) {
+        user.resetPasswordOtpAttempts = (user.resetPasswordOtpAttempts || 0) + 1;
+        await user.save();
+        return next(new AppError('Invalid verification code.', 400));
+      }
+
+      clearUserResetOtpFields(user);
+    } else {
+      user = await User.findOne({ email: normalizedEmail }).select('+password');
+      if (!user || !user.mobile || user.mobile !== cleanMobile) {
+        return next(
+          new AppError('Email address and registered mobile number do not match our records.', 400)
+        );
+      }
+      clearUserResetOtpFields(user);
     }
 
     user.password = newPassword;
@@ -612,6 +712,7 @@ const logoutSession = async (req, res, next) => {
 module.exports = {
   register,
   login,
+  sendPasswordResetOtp,
   resetPassword,
   getMe,
   updateMe,

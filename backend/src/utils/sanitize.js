@@ -43,8 +43,48 @@ const sanitizeAttachments = (attachments) => {
     .slice(0, 20);
 };
 
+const sanitizeReplyTo = (replyTo) => {
+  if (!replyTo || typeof replyTo !== 'object' || Array.isArray(replyTo)) {
+    return null;
+  }
+
+  const rawId = replyTo.id ?? replyTo._id ?? '';
+  const id =
+    typeof rawId === 'string' || typeof rawId === 'number'
+      ? String(rawId).trim().slice(0, 120)
+      : '';
+  const senderId =
+    typeof replyTo.senderId === 'string' || typeof replyTo.senderId === 'number'
+      ? String(replyTo.senderId).trim().slice(0, 120)
+      : '';
+  const senderName =
+    typeof replyTo.senderName === 'string' ? replyTo.senderName.trim().slice(0, 120) : '';
+  const text = typeof replyTo.text === 'string' ? replyTo.text.trim().slice(0, 4000) : '';
+  const hasAttachments = Boolean(replyTo.hasAttachments);
+
+  if (!id && !senderId && !senderName && !text && !hasAttachments) {
+    return null;
+  }
+
+  return {
+    id,
+    senderId,
+    senderName,
+    text,
+    hasAttachments,
+  };
+};
+
+const sanitizeForwardedFrom = (forwardedFrom) => {
+  if (typeof forwardedFrom !== 'string') return null;
+  const trimmed = forwardedFrom.trim().slice(0, 200);
+  return trimmed || null;
+};
+
 module.exports = {
   sanitizeStringArray,
   sanitizeTags,
   sanitizeAttachments,
+  sanitizeReplyTo,
+  sanitizeForwardedFrom,
 };

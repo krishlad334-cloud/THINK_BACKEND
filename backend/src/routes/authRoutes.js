@@ -2,6 +2,7 @@ const express = require('express');
 const {
   register,
   login,
+  sendPasswordResetOtp,
   resetPassword,
   getMe,
   updateMe,
@@ -15,6 +16,7 @@ const {
   registerRules,
   loginRules,
   updateProfileRules,
+  sendPasswordResetOtpRules,
   resetPasswordRules,
 } = require('../validators');
 
@@ -25,6 +27,7 @@ router.post('/login', authLimiter, loginRules, login);
 router.post('/logout', sessionCheckLimiter, logoutSession);
 router.post('/session/verify', sessionCheckLimiter, verifySession);
 router.get('/session/verify', sessionCheckLimiter, verifySession);
+router.post('/forgot-password/send-otp', authLimiter, sendPasswordResetOtpRules, sendPasswordResetOtp);
 router.post('/reset-password', authLimiter, resetPasswordRules, resetPassword);
 router.get('/me', protect, getMe);
 router.patch('/me', protect, updateProfileRules, updateMe);

@@ -183,6 +183,21 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    resetPasswordOtpHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    resetPasswordOtpExpiresAt: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    resetPasswordOtpAttempts: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -202,6 +217,9 @@ userSchema.methods.comparePassword = async function comparePassword(candidatePas
 userSchema.set('toJSON', {
   transform: (_doc, ret) => {
     delete ret.password;
+    delete ret.resetPasswordOtpHash;
+    delete ret.resetPasswordOtpExpiresAt;
+    delete ret.resetPasswordOtpAttempts;
     delete ret.__v;
     return ret;
   },

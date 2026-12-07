@@ -12,6 +12,53 @@ const {
 } = require('../realtime/ioRegistry');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
+
+const resolvePreferredConsultant = async (tags = [], preferredConsultantId = null) => {
+  const rawId =
+    preferredConsultantId !== undefined && preferredConsultantId !== null
+      ? String(preferredConsultantId).trim()
+      : '';
+  if (OBJECT_ID_HEX_REGEX.test(rawId)) {
+    const byId = await User.findOne({ _id: rawId, role: 'consultant' }).select('_id name role');
+    if (byId) return byId;
+  }
+
+  const requestedTag = Array.isArray(tags)
+    ? tags.find((tag) => /^Requested:\s*.+$/i.test(String(tag || '').trim()))
+    : null;
+  if (!requestedTag) return null;
+
+  const consultantName = String(requestedTag).trim().replace(/^Requested:\s*/i, '').trim();
+  if (!consultantName) return null;
+
+  return User.findOne({
+    role: 'consultant',
+    name: new RegExp(`^${escapeRegex(consultantName)}$`, 'i'),
+  }).select('_id name role');
+};
+
+const notifyPreferredConsultant = async (thought, preferredConsultantId) => {
+  try {
+    const preferredConsultant = await resolvePreferredConsultant(thought.tags, preferredConsultantId);
+    if (!preferredConsultant?._id) return;
+
+    const notification = await Notification.create({
+      recipient: preferredConsultant._id,
+      recipientRole: 'consultant',
+      title: 'Direct Consultation Request',
+      message: `${thought.name} requested you for: "${thought.title.slice(0, 45)}"`,
+      type: 'thought_matched',
+      thought: thought._id,
+    });
+
+    if (notification) {
+      emitToUser(preferredConsultant._id, 'notification:new', { notification });
+    }
+  } catch (err) {
+    console.warn('[Preferred Consultant Notification Error]', err.message);
+  }
+};
 
 const buildThoughtPopulateSpec = ({ includeConsultantEmail = false } = {}) => [
   { path: 'user', select: 'name email role avatar' },
@@ -117,6 +164,8 @@ const createThought = async (req, res, next) => {
       type: 'thought_matched',
       thought: thought._id,
     }).catch((err) => console.warn('[Notification Error]', err.message));
+
+    await notifyPreferredConsultant(thought, req.body.preferredConsultantId);
 
     await thought.populate([
       { path: 'user', select: 'name email role avatar' },

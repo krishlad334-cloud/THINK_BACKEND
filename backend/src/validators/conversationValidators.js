@@ -18,9 +18,39 @@ const sendMessageRules = [
     .optional({ values: 'null' })
     .isArray()
     .withMessage('attachments must be an array'),
+  body('replyTo')
+    .optional({ values: 'null' })
+    .custom((value) => {
+      if (typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('replyTo must be an object');
+      }
+      return true;
+    }),
+  body('forwardedFrom')
+    .optional({ values: 'null' })
+    .isString()
+    .withMessage('forwardedFrom must be a string')
+    .trim()
+    .isLength({ max: 200 })
+    .withMessage('forwardedFrom cannot exceed 200 characters'),
+  handleValidation,
+];
+
+const reactMessageRules = [
+  param('id').isMongoId().withMessage('Invalid conversation ID format'),
+  param('messageId').isMongoId().withMessage('Invalid message ID format'),
+  body('emoji')
+    .trim()
+    .notEmpty()
+    .withMessage('Emoji is required')
+    .isString()
+    .withMessage('Emoji must be a string')
+    .isLength({ max: 32 })
+    .withMessage('Emoji cannot exceed 32 characters'),
   handleValidation,
 ];
 
 module.exports = {
   sendMessageRules,
+  reactMessageRules,
 };

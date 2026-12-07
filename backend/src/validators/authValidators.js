@@ -155,6 +155,17 @@ const updateProfileRules = [
   handleValidation,
 ];
 
+const sendPasswordResetOtpRules = [
+  body('email')
+    .trim()
+    .notEmpty()
+    .withMessage('Email address is required')
+    .isEmail()
+    .withMessage('Please provide a valid email address')
+    .toLowerCase(),
+  handleValidation,
+];
+
 const resetPasswordRules = [
   body('email')
     .trim()
@@ -163,10 +174,21 @@ const resetPasswordRules = [
     .isEmail()
     .withMessage('Please provide a valid email address')
     .toLowerCase(),
+  body('otp')
+    .optional({ values: 'falsy' })
+    .trim()
+    .matches(/^\d{6}$/)
+    .withMessage('Verification code must be a 6-digit number'),
   body('mobile')
+    .if((_val, { req }) => !String(req.body?.otp || '').trim())
     .trim()
     .notEmpty()
-    .withMessage('Registered mobile number is required')
+    .withMessage('Registered mobile number or verification code is required')
+    .customSanitizer((val) => String(val).replace(/\D/g, ''))
+    .isLength({ min: 10, max: 15 })
+    .withMessage('Mobile number must be between 10 and 15 digits'),
+  body('mobile')
+    .if((val, { req }) => Boolean(String(req.body?.otp || '').trim()) && !isEmptyInput(val))
     .customSanitizer((val) => String(val).replace(/\D/g, ''))
     .isLength({ min: 10, max: 15 })
     .withMessage('Mobile number must be between 10 and 15 digits'),
@@ -184,5 +206,6 @@ module.exports = {
   registerRules,
   loginRules,
   updateProfileRules,
+  sendPasswordResetOtpRules,
   resetPasswordRules,
 };
