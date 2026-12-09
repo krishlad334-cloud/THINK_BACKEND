@@ -177,5 +177,6 @@ const conversationSchema = new mongoose.Schema(
 
 conversationSchema.index({ client: 1, updatedAt: -1 });
 conversationSchema.index({ consultant: 1, updatedAt: -1 });
+conversationSchema.index({ updatedAt: -1 });
 
 module.exports = mongoose.model('Conversation', conversationSchema);

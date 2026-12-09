@@ -9,6 +9,8 @@ const {
 } = require('../utils/sanitize');
 const { emitToConversation, emitToUser } = require('../realtime/ioRegistry');
 
+const execLeanQuery = (query) => (query && typeof query.lean === 'function' ? query.lean() : query);
+
 const getUserIdStr = (user) => String(user?.id || user?._id || '');
 
 const getConversationIdParam = (req) => req.params?.conversationId || req.params?.id;
@@ -62,6 +64,7 @@ const serializeMessageForUser = (msg, userId) => {
 const serializeConversationForUser = (conv, userId) => {
   if (!conv) return conv;
   const plain = typeof conv.toJSON === 'function' ? conv.toJSON() : { ...conv };
+  delete plain.__v;
   const uid = userId ? String(userId) : '';
   const rawMessages = Array.isArray(conv.messages) ? conv.messages : plain.messages || [];
 
@@ -96,13 +99,16 @@ const findAuthorizedConversation = async (
   user,
   next,
   permissionMessage = 'You do not have permission to modify this conversation.',
-  { populateThought = false } = {}
+  { populateThought = false, lean = false } = {}
 ) => {
   let query = Conversation.findById(conversationId);
+  if (lean && typeof query?.select === 'function') {
+    query = query.select('-__v');
+  }
   if (populateThought && typeof query?.populate === 'function') {
     query = query.populate('thought', 'title category status urgency');
   }
-  const conversation = await query;
+  const conversation = await (lean ? execLeanQuery(query) : query);
   if (!conversation) {
     next(new AppError('Conversation not found.', 404));
     return null;
@@ -148,9 +154,14 @@ const getConversations = async (req, res, next) => {
         ? {}
         : { $or: [{ client: req.user._id }, { consultant: req.user._id }] };
 
-    const conversations = await Conversation.find(query)
+    const findQuery = Conversation.find(query);
+    const selectedQuery =
+      typeof findQuery.select === 'function' ? findQuery.select('-__v') : findQuery;
+    const populatedQuery = selectedQuery
       .sort({ updatedAt: -1 })
       .populate('thought', 'title category status urgency');
+
+    const conversations = await execLeanQuery(populatedQuery);
 
     const userId = getUserIdStr(req.user);
     const serializedConversations = conversations.map((conv) =>
@@ -172,7 +183,7 @@ const getConversationById = async (req, res, next) => {
       req.user,
       next,
       'You do not have permission to view this conversation.',
-      { populateThought: true }
+      { populateThought: true, lean: true }
     );
     if (!conversation) return undefined;
 

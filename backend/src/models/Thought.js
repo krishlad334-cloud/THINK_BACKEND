@@ -129,9 +129,14 @@ const thoughtSchema = new mongoose.Schema(
 );
 
 thoughtSchema.index({ status: 1, category: 1, createdAt: -1 });
+thoughtSchema.index({ status: 1, createdAt: -1 });
 thoughtSchema.index({ user: 1, createdAt: -1 });
+thoughtSchema.index({ user: 1, status: 1, createdAt: -1 });
 thoughtSchema.index({ email: 1, createdAt: -1 });
 thoughtSchema.index({ assignedConsultant: 1, createdAt: -1 });
+thoughtSchema.index({ assignedConsultant: 1, status: 1, createdAt: -1 });
+thoughtSchema.index({ createdAt: -1 });
+thoughtSchema.index({ updatedAt: -1 });
 
 thoughtSchema.virtual('replies', {
   ref: 'Reply',

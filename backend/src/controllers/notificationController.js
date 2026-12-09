@@ -2,6 +2,8 @@ const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 
+const execLeanQuery = (query) => (query && typeof query.lean === 'function' ? query.lean() : query);
+
 const resolveMatchingRoles = (user) =>
   user.role === 'user' || user.role === 'client' ? ['user', 'client'] : [user.role];
 
@@ -15,6 +17,7 @@ const buildUserNotificationFilter = (user) => ({
 const serializeNotificationForUser = (doc, userId) => {
   const json = typeof doc.toJSON === 'function' ? doc.toJSON() : { ...doc };
   delete json.readBy;
+  delete json.__v;
 
   if (!doc.recipient) {
     const hasRead =
@@ -29,9 +32,10 @@ const serializeNotificationForUser = (doc, userId) => {
 
 const getNotifications = async (req, res, next) => {
   try {
-    const docs = await Notification.find(buildUserNotificationFilter(req.user))
-      .sort({ createdAt: -1 })
-      .limit(50);
+    const baseQuery = Notification.find(buildUserNotificationFilter(req.user));
+    const selectedQuery = typeof baseQuery.select === 'function' ? baseQuery.select('-__v') : baseQuery;
+    const limitedQuery = selectedQuery.sort({ createdAt: -1 }).limit(50);
+    const docs = await execLeanQuery(limitedQuery);
 
     const notifications = docs.map((doc) => serializeNotificationForUser(doc, req.user._id));
 

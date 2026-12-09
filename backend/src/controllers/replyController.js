@@ -7,16 +7,19 @@ const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sendThoughtAnsweredEmail } = require('../utils/sendEmail');
 const { sanitizeStringArray } = require('../utils/sanitize');
+const { emitToUser } = require('../realtime/ioRegistry');
 const { THOUGHT_POPULATE_SPEC } = require('./thoughtController');
+
+const execLeanQuery = (query) => (query && typeof query.lean === 'function' ? query.lean() : query);
 
 const resolveThoughtRecipientUser = async (thought) => {
   if (thought.user) {
-    return User.findById(thought.user).select('name email role avatar preferences');
+    return User.findById(thought.user).select('name email role avatar preferences').lean();
   }
   if (thought.email) {
-    return User.findOne({ email: thought.email.toLowerCase() }).select(
-      'name email role avatar preferences'
-    );
+    return User.findOne({ email: thought.email.toLowerCase() })
+      .select('name email role avatar preferences')
+      .lean();
   }
   return null;
 };
@@ -45,17 +48,16 @@ const createReply = async (req, res, next) => {
       actionChecklist: sanitizeStringArray(actionChecklist, 30, 300),
     });
 
-    const recipientUser = await resolveThoughtRecipientUser(thought);
-    if (!thought.user && recipientUser) {
-      thought.user = recipientUser._id;
-    }
-
     thought.status = 'answered';
     if (!isAI && !thought.assignedConsultant) {
       thought.assignedConsultant = req.user._id;
     }
     await thought.save();
-    await Conversation.updateOne({ thought: thought._id }, { $set: { status: 'answered' } });
+
+    // Non-blocking conversation status sync, notification creation, and email dispatch
+    Conversation.updateOne({ thought: thought._id }, { $set: { status: 'answered' } }).catch(
+      (err) => console.warn('[Reply Conversation Sync Error]', err.message)
+    );
 
     if (thought.user) {
       Notification.create({
@@ -65,21 +67,43 @@ const createReply = async (req, res, next) => {
         message: `${responderName} posted a solution to "${(thought.title || thought.message).slice(0, 50)}"`,
         type: 'thought_answered',
         thought: thought._id,
-      }).catch((err) => console.warn('[Notification Error]', err.message));
+      })
+        .then((notification) => {
+          if (notification) {
+            emitToUser(thought.user, 'notification:new', { notification });
+          }
+        })
+        .catch((err) => console.warn('[Notification Error]', err.message));
     }
 
-    let emailNotification = { sent: false, skipped: true };
-    const allowsEmail = recipientUser?.preferences?.emailNotifications !== false;
+    Promise.resolve()
+      .then(async () => {
+        const recipientUser = await resolveThoughtRecipientUser(thought);
+        if (!thought.user && recipientUser?._id) {
+          await Thought.updateOne(
+            { _id: thought._id, user: null },
+            { $set: { user: recipientUser._id } }
+          ).catch(() => {});
 
-    if (!allowsEmail) {
-      emailNotification = {
-        sent: false,
-        skipped: true,
-        reason: 'Recipient disabled email notifications in preferences.',
-      };
-    } else {
-      try {
-        emailNotification = await sendThoughtAnsweredEmail({
+          const notification = await Notification.create({
+            recipient: recipientUser._id,
+            recipientRole: 'client',
+            title: 'Your OverThink Was Answered',
+            message: `${responderName} posted a solution to "${(thought.title || thought.message).slice(0, 50)}"`,
+            type: 'thought_answered',
+            thought: thought._id,
+          }).catch(() => null);
+
+          if (notification) {
+            emitToUser(recipientUser._id, 'notification:new', { notification });
+          }
+        }
+
+        if (recipientUser?.preferences?.emailNotifications === false) {
+          return;
+        }
+
+        await sendThoughtAnsweredEmail({
           to: thought.email,
           name: thought.name,
           thoughtMessage: thought.message,
@@ -87,11 +111,10 @@ const createReply = async (req, res, next) => {
           responderName,
           thoughtId: thought._id,
         });
-      } catch (emailErr) {
+      })
+      .catch((emailErr) => {
         console.error('[Reply Email Notification Error]', emailErr.message);
-        emailNotification = { sent: false, skipped: false, error: emailErr.message };
-      }
-    }
+      });
 
     await Promise.all([
       reply.populate('responder', 'name role avatar'),
@@ -101,7 +124,7 @@ const createReply = async (req, res, next) => {
     return sendResponse(res, 201, 'Reply submitted and thought marked as answered.', {
       reply,
       thought,
-      emailNotification,
+      emailNotification: { sent: false, queued: true, skipped: false },
     });
   } catch (err) {
     return next(err);
@@ -110,14 +133,21 @@ const createReply = async (req, res, next) => {
 
 const getRepliesByThought = async (req, res, next) => {
   try {
-    const thought = await Thought.findById(req.params.thoughtId).select('_id');
-    if (!thought) {
-      return next(new AppError('Thought not found.', 404));
-    }
-
-    const replies = await Reply.find({ thought: req.params.thoughtId })
+    const replyQuery = Reply.find({ thought: req.params.thoughtId });
+    const selectedReplies =
+      typeof replyQuery.select === 'function' ? replyQuery.select('-__v') : replyQuery;
+    const populatedReplies = selectedReplies
       .sort({ createdAt: 1 })
       .populate('responder', 'name role avatar');
+
+    const [thoughtExists, replies] = await Promise.all([
+      Thought.exists({ _id: req.params.thoughtId }),
+      execLeanQuery(populatedReplies),
+    ]);
+
+    if (!thoughtExists) {
+      return next(new AppError('Thought not found.', 404));
+    }
 
     return sendResponse(res, 200, 'Replies fetched successfully.', {
       replies,

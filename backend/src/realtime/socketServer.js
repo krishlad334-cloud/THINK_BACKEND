@@ -127,6 +127,7 @@ const initSocketServer = (httpServer) => {
       credentials: true,
       methods: ['GET', 'POST'],
       allowedHeaders: corsOptions.allowedHeaders,
+      maxAge: corsOptions.maxAge,
     },
     pingInterval: 25000,
     pingTimeout: 20000,

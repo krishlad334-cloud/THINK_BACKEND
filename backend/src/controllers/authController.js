@@ -263,11 +263,13 @@ const sendPasswordResetOtp = async (req, res, next) => {
       user.resetPasswordOtpAttempts = 0;
       await user.save();
 
-      await sendPasswordResetOtpEmail({
+      sendPasswordResetOtpEmail({
         to: user.email,
         name: user.name,
         otp,
         expiresInMinutes: 10,
+      }).catch((emailErr) => {
+        console.error('[Password Reset Email Error]', emailErr.message);
       });
     }
 
@@ -562,7 +564,7 @@ const updateMe = async (req, res, next) => {
 
 const getConsultants = async (_req, res, next) => {
   try {
-    const consultants = await User.find({
+    const query = User.find({
       role: 'consultant',
       $or: [{ assessmentPassed: true }, { isVerified: true }],
     })
@@ -570,6 +572,7 @@ const getConsultants = async (_req, res, next) => {
         'name avatar headline bio location hourlyRate responseTime skills services experience education certifications portfolio isVerified assessmentPassed createdAt'
       )
       .sort({ isVerified: -1, createdAt: -1 });
+    const consultants = await (typeof query.lean === 'function' ? query.lean() : query);
 
     return sendResponse(res, 200, 'Consultants fetched successfully.', {
       consultants,

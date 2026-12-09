@@ -114,6 +114,7 @@ const corsOptions = {
     'X-Tab-Secret',
     'X-Session-Id',
   ],
+  maxAge: 86400,
   optionsSuccessStatus: 204,
 };
 

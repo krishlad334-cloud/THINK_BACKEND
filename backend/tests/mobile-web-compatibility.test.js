@@ -12,6 +12,7 @@ const CallLog = require('../src/models/CallLog');
 const Conversation = require('../src/models/Conversation');
 const JobApplication = require('../src/models/JobApplication');
 const Notification = require('../src/models/Notification');
+const Reply = require('../src/models/Reply');
 const Thought = require('../src/models/Thought');
 const Upload = require('../src/models/Upload');
 const User = require('../src/models/User');
@@ -501,6 +502,7 @@ describe('Mobile & Web API Compatibility', () => {
       assert.equal(preflight.status, 204);
       assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
       assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+      assert.equal(preflight.headers.get('access-control-max-age'), '86400');
       const methods = (preflight.headers.get('access-control-allow-methods') || '').toUpperCase();
       for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS']) {
         assert.ok(methods.includes(method), `Expected ${method} in Allow-Methods: ${methods}`);
@@ -666,6 +668,7 @@ describe('Mobile & Web API Compatibility', () => {
 
   it('relays presence, conversation:join, typing, and session:revoked over Socket.IO without cookies', async () => {
     process.env.JWT_SECRET = 'test_socket_events_secret_1234567890';
+    stubMethod(mongoose.connection, 'readyState', 1);
 
     const clientId = new mongoose.Types.ObjectId();
     const consultantId = new mongoose.Types.ObjectId();
@@ -764,7 +767,11 @@ describe('Mobile & Web API Compatibility', () => {
         auth: { token: consultantToken, sid: consultantSid, tabSecret: consultantSecret },
         reconnection: false,
       });
+      const consultantSnapshotPromise = new Promise((resolve) =>
+        consultantSocket.once('presence:snapshot', resolve)
+      );
       await new Promise((resolve) => consultantSocket.once('connect', resolve));
+      await consultantSnapshotPromise;
 
       const onlineEvent = await presenceOnlinePromise;
       assert.deepEqual(onlineEvent, { userId: String(consultantId), online: true });
@@ -802,5 +809,229 @@ describe('Mobile & Web API Compatibility', () => {
       await closeSocketServer(io);
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  it('keeps side effects non-blocking on thought/reply/status endpoints and uses lean() on read routes', async () => {
+    process.env.JWT_SECRET = 'test_nonblocking_lean_secret_1234567890';
+    stubMethod(mongoose.connection, 'readyState', 1);
+
+    const consultantId = new mongoose.Types.ObjectId();
+    const clientId = new mongoose.Types.ObjectId();
+    const thoughtId = new mongoose.Types.ObjectId();
+    const replyId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const sid = 'a'.repeat(48);
+    const tabSecret = 'perf-tab-secret-1234567890';
+    const token = jwt.sign(
+      { id: String(consultantId), role: 'consultant', sid },
+      process.env.JWT_SECRET
+    );
+
+    stubMethod(AuthSession, 'findOne', async () => ({
+      _id: new mongoose.Types.ObjectId(),
+      sid,
+      user: consultantId,
+      tabBound: true,
+      tabSecretHash: sessionManager.hashTabSecret(tabSecret),
+      isActive: true,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      lastActivityAt: new Date(),
+    }));
+    stubMethod(User, 'findById', (id) => {
+      const resolveUser = async () => ({
+        _id: consultantId,
+        name: 'Dr. Roy',
+        email: 'roy@example.com',
+        role: 'consultant',
+        avatar: '',
+      });
+      if (String(id) === String(clientId)) {
+        const clientPromise = Promise.resolve({
+          _id: clientId,
+          name: 'Asha',
+          email: 'asha@example.com',
+          role: 'user',
+          preferences: { emailNotifications: true },
+        });
+        clientPromise.select = () => ({ lean: async () => clientPromise });
+        return clientPromise;
+      }
+      const p = resolveUser();
+      p.select = () => ({ lean: async () => p });
+      return p;
+    });
+
+    // Simulate slow preferred-consultant lookup & slow secondary updates to verify HTTP responses return immediately
+    let slowUserLookupResolved = false;
+    stubMethod(User, 'findOne', () => ({
+      select: () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            slowUserLookupResolved = true;
+            resolve(null);
+          }, 150);
+        }),
+    }));
+    stubMethod(Notification, 'create', async (doc) => ({
+      _id: new mongoose.Types.ObjectId(),
+      ...doc,
+    }));
+    stubMethod(Thought, 'create', async (payload) => ({
+      _id: thoughtId,
+      ...payload,
+      populate: async () => {},
+    }));
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'X-Tab-Secret': tabSecret,
+      'X-Session-Id': sid,
+      'Content-Type': 'application/json',
+    };
+
+    const createRes = await requestApp('/api/thoughts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        title: 'Latency check',
+        message: 'Testing non-blocking submit.',
+        tags: ['business', 'Requested: Dr. Slow'],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    assert.ok(createRes.json.data.thought);
+    assert.equal(slowUserLookupResolved, false);
+
+    // Verify POST /api/thoughts/:id/replies returns 201 without awaiting email or Conversation.updateOne
+    const thoughtDoc = {
+      _id: thoughtId,
+      user: clientId,
+      name: 'Asha',
+      email: 'asha@example.com',
+      title: 'Latency check',
+      message: 'Testing non-blocking submit.',
+      status: 'pending',
+      assignedConsultant: null,
+      async save() {
+        return this;
+      },
+      async populate() {
+        return this;
+      },
+    };
+    stubMethod(Thought, 'findById', async () => thoughtDoc);
+    stubMethod(Reply, 'create', async (payload) => ({
+      _id: replyId,
+      ...payload,
+      async populate() {
+        return this;
+      },
+    }));
+    stubMethod(
+      Conversation,
+      'updateOne',
+      () => new Promise((resolve) => setTimeout(() => resolve({ modifiedCount: 1 }), 150))
+    );
+
+    const replyRes = await requestApp(`/api/thoughts/${thoughtId}/replies`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ message: 'Here is an instant response.' }),
+    });
+    assert.equal(replyRes.status, 201);
+    assert.ok(replyRes.json.data.reply);
+    assert.ok(replyRes.json.data.thought);
+
+    // Verify PATCH /api/thoughts/:id/status returns 200 without awaiting Conversation.updateOne
+    const statusRes = await requestApp(`/api/thoughts/${thoughtId}/status`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ status: 'resolved' }),
+    });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.json.data.thought.status, 'resolved');
+
+    // Verify .lean() is invoked on GET /api/thoughts, /api/thoughts/my, /api/conversations, /api/notifications, /api/auth/consultants
+    let thoughtLeanCalled = 0;
+    stubMethod(Thought, 'find', () => ({
+      sort: () => ({
+        skip: () => ({
+          limit: () => ({
+            select: () => ({
+              populate: () => ({
+                lean: async () => {
+                  thoughtLeanCalled += 1;
+                  return [{ _id: thoughtId, title: 'T1', __v: 0 }];
+                },
+              }),
+            }),
+          }),
+        }),
+      }),
+    }));
+    stubMethod(Thought, 'countDocuments', async () => 1);
+
+    const thoughtsRes = await requestApp('/api/thoughts', { headers });
+    assert.equal(thoughtsRes.status, 200);
+    assert.equal(thoughtsRes.json.data.thoughts.length, 1);
+    assert.equal(thoughtsRes.json.data.thoughts[0].id, String(thoughtId));
+
+    const myThoughtsRes = await requestApp('/api/thoughts/my', { headers });
+    assert.equal(myThoughtsRes.status, 200);
+    assert.equal(myThoughtsRes.json.data.thoughts.length, 1);
+    assert.equal(thoughtLeanCalled, 2);
+
+    let convLeanCalled = false;
+    stubMethod(Conversation, 'find', () => ({
+      select: () => ({
+        sort: () => ({
+          populate: () => ({
+            lean: async () => {
+              convLeanCalled = true;
+              return [{ _id: convId, client: clientId, consultant: consultantId, messages: [], __v: 0 }];
+            },
+          }),
+        }),
+      }),
+    }));
+    const convRes = await requestApp('/api/conversations', { headers });
+    assert.equal(convRes.status, 200);
+    assert.equal(convLeanCalled, true);
+    assert.equal(convRes.json.data.conversations.length, 1);
+
+    let notifLeanCalled = false;
+    stubMethod(Notification, 'find', () => ({
+      select: () => ({
+        sort: () => ({
+          limit: () => ({
+            lean: async () => {
+              notifLeanCalled = true;
+              return [{ _id: new mongoose.Types.ObjectId(), recipient: consultantId, isRead: false, __v: 0 }];
+            },
+          }),
+        }),
+      }),
+    }));
+    const notifRes = await requestApp('/api/notifications', { headers });
+    assert.equal(notifRes.status, 200);
+    assert.equal(notifLeanCalled, true);
+    assert.equal(notifRes.json.data.notifications.length, 1);
+
+    let consultantsLeanCalled = false;
+    stubMethod(User, 'find', () => ({
+      select: () => ({
+        sort: () => ({
+          lean: async () => {
+            consultantsLeanCalled = true;
+            return [{ _id: consultantId, name: 'Dr. Roy', isVerified: true }];
+          },
+        }),
+      }),
+    }));
+    const consultantsRes = await requestApp('/api/auth/consultants', { headers });
+    assert.equal(consultantsRes.status, 200);
+    assert.equal(consultantsLeanCalled, true);
+    assert.equal(consultantsRes.json.data.consultants.length, 1);
   });
 });

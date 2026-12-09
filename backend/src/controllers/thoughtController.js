@@ -75,19 +75,44 @@ const buildThoughtPopulateSpec = ({ includeConsultantEmail = false } = {}) => [
 
 const THOUGHT_POPULATE_SPEC = buildThoughtPopulateSpec();
 
+const execLeanQuery = (query) => (query && typeof query.lean === 'function' ? query.lean() : query);
+
+const serializeThoughtOutput = (doc) => {
+  if (!doc) return doc;
+  const plain = typeof doc.toJSON === 'function' ? doc.toJSON() : { ...doc };
+  delete plain.__v;
+  if (!plain.id && plain._id) {
+    plain.id = String(plain._id);
+  }
+  if (Array.isArray(plain.replies)) {
+    plain.replies = plain.replies.map((reply) => {
+      if (!reply || typeof reply !== 'object') return reply;
+      const serialized = typeof reply.toJSON === 'function' ? reply.toJSON() : { ...reply };
+      delete serialized.__v;
+      return serialized;
+    });
+  } else {
+    plain.replies = [];
+  }
+  return plain;
+};
+
 const fetchPaginatedThoughts = async (filter, { page, limit, includeConsultantEmail = false }) => {
   const skip = (page - 1) * limit;
-  const [thoughts, total] = await Promise.all([
-    Thought.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .populate(buildThoughtPopulateSpec({ includeConsultantEmail })),
+  const baseQuery = Thought.find(filter)
+    .sort({ createdAt: -1 })
+    .skip(skip)
+    .limit(limit);
+  const selectedQuery = typeof baseQuery.select === 'function' ? baseQuery.select('-__v') : baseQuery;
+  const populatedQuery = selectedQuery.populate(buildThoughtPopulateSpec({ includeConsultantEmail }));
+
+  const [rawThoughts, total] = await Promise.all([
+    execLeanQuery(populatedQuery),
     Thought.countDocuments(filter),
   ]);
 
   return {
-    thoughts,
+    thoughts: Array.isArray(rawThoughts) ? rawThoughts.map(serializeThoughtOutput) : [],
     pagination: {
       total,
       page,
@@ -165,12 +190,13 @@ const createThought = async (req, res, next) => {
       thought: thought._id,
     }).catch((err) => console.warn('[Notification Error]', err.message));
 
-    await notifyPreferredConsultant(thought, req.body.preferredConsultantId);
+    notifyPreferredConsultant(thought, req.body.preferredConsultantId).catch((err) =>
+      console.warn('[Preferred Consultant Notification Error]', err.message)
+    );
 
-    await thought.populate([
-      { path: 'user', select: 'name email role avatar' },
-      { path: 'assignedConsultant', select: 'name role avatar' },
-    ]);
+    if (thought.user && typeof thought.populate === 'function') {
+      await thought.populate([{ path: 'user', select: 'name email role avatar' }]);
+    }
 
     return sendResponse(
       res,
@@ -234,7 +260,9 @@ const getMyThoughts = async (req, res, next) => {
 
 const getThoughtById = async (req, res, next) => {
   try {
-    const thought = await Thought.findById(req.params.id)
+    const query = Thought.findById(req.params.id);
+    const selected = typeof query.select === 'function' ? query.select('-__v') : query;
+    const populated = selected
       .populate('user', 'name role avatar')
       .populate('assignedConsultant', 'name role avatar')
       .populate({
@@ -242,12 +270,13 @@ const getThoughtById = async (req, res, next) => {
         options: { sort: { createdAt: 1 } },
         populate: { path: 'responder', select: 'name role avatar' },
       });
+    const thought = await execLeanQuery(populated);
 
     if (!thought) {
       return next(new AppError('Thought not found.', 404));
     }
 
-    const result = thought.toJSON();
+    const result = serializeThoughtOutput(thought);
     if (!isPrivilegedOrOwner(req.user, thought)) {
       delete result.email;
     }
@@ -357,7 +386,13 @@ const acceptThought = async (req, res, next) => {
         type: 'thought_accepted',
         thought: claimedThought._id,
         conversation: conversation._id,
-      }).catch((err) => console.warn('[Notification Error]', err.message));
+      })
+        .then((notification) => {
+          if (notification) {
+            emitToUser(claimedThought.user._id, 'notification:new', { notification });
+          }
+        })
+        .catch((err) => console.warn('[Notification Error]', err.message));
     }
 
     await Promise.all([
@@ -408,7 +443,9 @@ const updateThoughtStatus = async (req, res, next) => {
     }
 
     await thought.save();
-    await Conversation.updateOne({ thought: thought._id }, { $set: { status } });
+    Conversation.updateOne({ thought: thought._id }, { $set: { status } }).catch((err) =>
+      console.warn('[Thought Status Conversation Sync Error]', err.message)
+    );
     await thought.populate(THOUGHT_POPULATE_SPEC);
 
     return sendResponse(res, 200, `Thought status updated to ${status}.`, {
