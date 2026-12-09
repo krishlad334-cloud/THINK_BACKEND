@@ -35,8 +35,8 @@ const signToken = (userId, role, sid) =>
 
 const parseBooleanFlag = (val, fallback = false) => {
   if (typeof val === 'boolean') return val;
-  if (val === 'true') return true;
-  if (val === 'false') return false;
+  if (val === 'true' || val === '1' || val === 1) return true;
+  if (val === 'false' || val === '0' || val === 0) return false;
   return Boolean(val ?? fallback);
 };
 

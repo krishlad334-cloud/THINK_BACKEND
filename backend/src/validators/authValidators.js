@@ -160,10 +160,16 @@ const updateProfileRules = [
     .withMessage('assessmentPassed must be a boolean'),
   body('assessmentScore')
     .optional({ values: 'null' })
-    .isString()
-    .trim()
-    .isLength({ max: 50 })
-    .withMessage('assessmentScore cannot exceed 50 characters'),
+    .custom((val) => {
+      if (typeof val !== 'string' && (typeof val !== 'number' || !Number.isFinite(val))) {
+        throw new Error('assessmentScore must be a string or number');
+      }
+      if (String(val).trim().length > 50) {
+        throw new Error('assessmentScore cannot exceed 50 characters');
+      }
+      return true;
+    })
+    .customSanitizer((val) => String(val).trim()),
   handleValidation,
 ];
 

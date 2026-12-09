@@ -2,7 +2,7 @@ const { Server } = require('socket.io');
 const mongoose = require('mongoose');
 const Conversation = require('../models/Conversation');
 const CallLog = require('../models/CallLog');
-const { isOriginAllowed } = require('../config/cors');
+const { isOriginAllowed, corsOptions } = require('../config/cors');
 const { resolveSessionFromCredentials } = require('../middleware/auth');
 const { AppError } = require('../middleware/errorHandler');
 const {
@@ -126,6 +126,7 @@ const initSocketServer = (httpServer) => {
       },
       credentials: true,
       methods: ['GET', 'POST'],
+      allowedHeaders: corsOptions.allowedHeaders,
     },
     pingInterval: 25000,
     pingTimeout: 20000,

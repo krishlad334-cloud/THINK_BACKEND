@@ -4,6 +4,7 @@ const http = require('node:http');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const { validationResult } = require('express-validator');
+const { io: ioClient } = require('socket.io-client');
 
 const app = require('../src/app');
 const AuthSession = require('../src/models/AuthSession');
@@ -19,7 +20,14 @@ const { isOriginAllowed } = require('../src/config/cors');
 const { errorHandler } = require('../src/middleware/errorHandler');
 const { sanitizeForwardedFrom } = require('../src/utils/sanitize');
 const sessionManager = require('../src/utils/sessionManager');
-const { listThoughtsRules, reactMessageRules, sendMessageRules } = require('../src/validators');
+const { initSocketServer, closeSocketServer } = require('../src/realtime/socketServer');
+const { disconnectSocketsBySid } = require('../src/realtime/ioRegistry');
+const {
+  listThoughtsRules,
+  reactMessageRules,
+  sendMessageRules,
+  updateProfileRules,
+} = require('../src/validators');
 
 const originalMethods = [];
 const envSnapshot = { ...process.env };
@@ -478,5 +486,321 @@ describe('Mobile & Web API Compatibility', () => {
     });
     assert.equal(logoutRes.status, 200);
     assert.equal(logoutRes.json.data.revoked, true);
+  });
+
+  it('serves CORS preflight headers and methods for web and localhost origins', async () => {
+    for (const origin of ['https://thinkhere.vercel.app', 'http://localhost:5173']) {
+      const preflight = await requestApp('/api/auth/me', {
+        method: 'OPTIONS',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'PATCH',
+          'Access-Control-Request-Headers': 'Authorization, Content-Type, X-Tab-Secret, X-Session-Id',
+        },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+      assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+      const methods = (preflight.headers.get('access-control-allow-methods') || '').toUpperCase();
+      for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS']) {
+        assert.ok(methods.includes(method), `Expected ${method} in Allow-Methods: ${methods}`);
+      }
+      const allowedHeaders = (
+        preflight.headers.get('access-control-allow-headers') || ''
+      ).toLowerCase();
+      for (const hdr of ['authorization', 'content-type', 'x-tab-secret', 'x-session-id']) {
+        assert.ok(allowedHeaders.includes(hdr), `Expected ${hdr} in Allow-Headers: ${allowedHeaders}`);
+      }
+    }
+  });
+
+  it('validates and persists all 16 PATCH /api/auth/me profile fields including numeric assessmentScore', async () => {
+    process.env.JWT_SECRET = 'test_profile_fields_secret_1234567890';
+    stubMethod(mongoose.connection, 'readyState', 1);
+
+    const userId = new mongoose.Types.ObjectId();
+    const sid = 'e'.repeat(48);
+    const tabSecret = 'profile-tab-secret-1234567890';
+    const token = jwt.sign({ id: String(userId), role: 'consultant', sid }, process.env.JWT_SECRET);
+
+    const userDoc = new User({
+      _id: userId,
+      name: 'Dr. Roy',
+      email: 'roy@example.com',
+      role: 'consultant',
+    });
+
+    let capturedUpdate = null;
+    stubMethod(AuthSession, 'findOne', async () => ({
+      _id: new mongoose.Types.ObjectId(),
+      sid,
+      user: userId,
+      tabBound: true,
+      tabSecretHash: sessionManager.hashTabSecret(tabSecret),
+      isActive: true,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      lastActivityAt: new Date(),
+    }));
+    stubMethod(User, 'findById', async () => userDoc);
+    stubMethod(User, 'findByIdAndUpdate', async (_id, update) => {
+      capturedUpdate = update;
+      return { ...userDoc.toJSON(), ...update.$set };
+    });
+    stubMethod(Conversation, 'updateMany', async () => ({}));
+    stubMethod(Thought, 'updateMany', async () => ({}));
+
+    const payload = {
+      avatar: '/uploads/507f1f77bcf86cd799439099',
+      headline: 'Principal Strategist',
+      bio: 'Helping teams ship resilient products.',
+      location: 'Remote',
+      hourlyRate: '200',
+      skills: ['Strategy', 'Architecture'],
+      services: [{ title: '1:1 Audit', price: 200, duration: '60 min' }],
+      experience: [{ company: 'Acme', role: 'Lead', period: '2020-2025', description: 'Led eng' }],
+      education: [{ school: 'IIT', degree: 'B.Tech', year: '2018' }],
+      certifications: ['AWS SA'],
+      portfolio: [{ title: 'Scale-up', description: '10x throughput', tag: 'System', link: 'https://example.com' }],
+      preferences: { inPlatformMasking: false, timerAlerts: true, emailNotifications: false },
+      resumeProfile: { summary: '10+ years experience', years: 10 },
+      assessmentPassed: true,
+      assessmentScore: 94,
+      isVerified: true,
+    };
+
+    const valResult = await runValidationChain(updateProfileRules, { body: payload });
+    assert.equal(valResult.error, null);
+    assert.equal(valResult.req.body.assessmentScore, '94');
+
+    const patchRes = await requestApp('/api/auth/me', {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Tab-Secret': tabSecret,
+        'X-Session-Id': sid,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.json.success, true);
+    assert.equal(capturedUpdate.$set.avatar, payload.avatar);
+    assert.equal(capturedUpdate.$set.headline, payload.headline);
+    assert.equal(capturedUpdate.$set.bio, payload.bio);
+    assert.equal(capturedUpdate.$set.location, payload.location);
+    assert.equal(capturedUpdate.$set.hourlyRate, '200');
+    assert.deepEqual(capturedUpdate.$set.skills, ['Strategy', 'Architecture']);
+    assert.equal(capturedUpdate.$set.services.length, 1);
+    assert.equal(capturedUpdate.$set.experience.length, 1);
+    assert.equal(capturedUpdate.$set.education.length, 1);
+    assert.deepEqual(capturedUpdate.$set.certifications, ['AWS SA']);
+    assert.equal(capturedUpdate.$set.portfolio.length, 1);
+    assert.deepEqual(capturedUpdate.$set.preferences, payload.preferences);
+    assert.deepEqual(capturedUpdate.$set.resumeProfile, payload.resumeProfile);
+    assert.equal(capturedUpdate.$set.assessmentPassed, true);
+    assert.equal(capturedUpdate.$set.assessmentScore, '94');
+    assert.equal(capturedUpdate.$set.isVerified, true);
+  });
+
+  it('supports up to 5 MB base64 uploads and rejects oversized uploads with 413', async () => {
+    process.env.JWT_SECRET = 'test_upload_limit_secret_1234567890';
+    stubMethod(mongoose.connection, 'readyState', 1);
+
+    const userId = new mongoose.Types.ObjectId();
+    const sid = '9'.repeat(48);
+    const tabSecret = 'upload-tab-secret-1234567890';
+    const token = jwt.sign({ id: String(userId), role: 'user', sid }, process.env.JWT_SECRET);
+
+    stubMethod(AuthSession, 'findOne', async () => ({
+      _id: new mongoose.Types.ObjectId(),
+      sid,
+      user: userId,
+      tabBound: true,
+      tabSecretHash: sessionManager.hashTabSecret(tabSecret),
+      isActive: true,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      lastActivityAt: new Date(),
+    }));
+    stubMethod(User, 'findById', async () => ({ _id: userId, name: 'Uploader', role: 'user' }));
+    stubMethod(Upload, 'create', async (doc) => ({ _id: new mongoose.Types.ObjectId(), ...doc }));
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'X-Tab-Secret': tabSecret,
+      'X-Session-Id': sid,
+      'Content-Type': 'application/json',
+    };
+
+    // Exact 5 MB binary payload (~6.67 MB base64) fits inside 10 MB express.json limit
+    const fiveMbBuffer = Buffer.alloc(5 * 1024 * 1024, 65);
+    const okRes = await requestApp('/api/uploads', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'exact-5mb.bin',
+        mimeType: 'application/octet-stream',
+        dataBase64: fiveMbBuffer.toString('base64'),
+      }),
+    });
+    assert.equal(okRes.status, 201);
+    assert.equal(okRes.json.success, true);
+    assert.ok(okRes.json.data.upload.url.startsWith('/uploads/'));
+
+    // 5 MB + 1 byte is rejected with 413
+    const overFiveMbBuffer = Buffer.alloc(5 * 1024 * 1024 + 1, 65);
+    const tooLargeRes = await requestApp('/api/uploads', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'over-5mb.bin',
+        mimeType: 'application/octet-stream',
+        dataBase64: overFiveMbBuffer.toString('base64'),
+      }),
+    });
+    assert.equal(tooLargeRes.status, 413);
+    assert.equal(tooLargeRes.json.success, false);
+  });
+
+  it('relays presence, conversation:join, typing, and session:revoked over Socket.IO without cookies', async () => {
+    process.env.JWT_SECRET = 'test_socket_events_secret_1234567890';
+
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const clientSid = '7'.repeat(48);
+    const consultantSid = '8'.repeat(48);
+    const clientSecret = 'client-socket-secret-1234567890';
+    const consultantSecret = 'consultant-socket-secret-1234567';
+
+    const clientToken = jwt.sign({ id: String(clientId), role: 'user', sid: clientSid }, process.env.JWT_SECRET);
+    const consultantToken = jwt.sign(
+      { id: String(consultantId), role: 'consultant', sid: consultantSid },
+      process.env.JWT_SECRET
+    );
+
+    stubMethod(AuthSession, 'findOne', async ({ sid }) => {
+      if (sid === clientSid) {
+        return {
+          _id: new mongoose.Types.ObjectId(),
+          sid: clientSid,
+          user: clientId,
+          tabBound: true,
+          tabSecretHash: sessionManager.hashTabSecret(clientSecret),
+          isActive: true,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 60000),
+          lastActivityAt: new Date(),
+        };
+      }
+      if (sid === consultantSid) {
+        return {
+          _id: new mongoose.Types.ObjectId(),
+          sid: consultantSid,
+          user: consultantId,
+          tabBound: true,
+          tabSecretHash: sessionManager.hashTabSecret(consultantSecret),
+          isActive: true,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 60000),
+          lastActivityAt: new Date(),
+        };
+      }
+      return null;
+    });
+    stubMethod(User, 'findById', (id) => {
+      const resolveUser = async () => {
+        if (String(id) === String(clientId)) return { _id: clientId, name: 'Asha', role: 'user' };
+        if (String(id) === String(consultantId)) {
+          return { _id: consultantId, name: 'Dr. Roy', role: 'consultant' };
+        }
+        return null;
+      };
+      const promise = resolveUser();
+      promise.select = async () => resolveUser();
+      return promise;
+    });
+    stubMethod(Conversation, 'find', () => ({
+      select: () => ({
+        lean: async () => [{ _id: convId, client: clientId, consultant: consultantId }],
+      }),
+    }));
+    stubMethod(Conversation, 'findById', () => ({
+      select: async () => ({ _id: convId, client: clientId, consultant: consultantId }),
+    }));
+    stubMethod(CallLog, 'find', () => ({
+      sort: async () => [],
+    }));
+    stubMethod(CallLog, 'findOne', async () => null);
+
+    const server = http.createServer(app);
+    const io = initSocketServer(server);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let clientSocket;
+    let consultantSocket;
+    try {
+      clientSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: clientToken, sid: clientSid, tabSecret: clientSecret },
+        reconnection: false,
+      });
+
+      const snapshotPromise = new Promise((resolve) => clientSocket.once('presence:snapshot', resolve));
+      await new Promise((resolve) => clientSocket.once('connect', resolve));
+      const snapshot = await snapshotPromise;
+      assert.deepEqual(snapshot.onlineUserIds, []);
+
+      const presenceOnlinePromise = new Promise((resolve) =>
+        clientSocket.once('presence:update', resolve)
+      );
+
+      consultantSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: consultantToken, sid: consultantSid, tabSecret: consultantSecret },
+        reconnection: false,
+      });
+      await new Promise((resolve) => consultantSocket.once('connect', resolve));
+
+      const onlineEvent = await presenceOnlinePromise;
+      assert.deepEqual(onlineEvent, { userId: String(consultantId), online: true });
+
+      const joinAck = await new Promise((resolve) =>
+        clientSocket.emit('conversation:join', { conversationId: String(convId) }, resolve)
+      );
+      assert.equal(joinAck.success, true);
+      assert.equal(joinAck.data.joined, true);
+
+      const typingStartPromise = new Promise((resolve) =>
+        consultantSocket.once('typing:start', resolve)
+      );
+      clientSocket.emit('typing:start', { conversationId: String(convId) });
+      const typingStart = await typingStartPromise;
+      assert.equal(typingStart.conversationId, String(convId));
+      assert.equal(typingStart.userId, String(clientId));
+
+      const typingStopPromise = new Promise((resolve) =>
+        consultantSocket.once('typing:stop', resolve)
+      );
+      clientSocket.emit('typing:stop', { conversationId: String(convId) });
+      const typingStop = await typingStopPromise;
+      assert.equal(typingStop.conversationId, String(convId));
+
+      const revokedPromise = new Promise((resolve) =>
+        clientSocket.once('session:revoked', resolve)
+      );
+      disconnectSocketsBySid(clientSid, 'manual_logout');
+      const revokedPayload = await revokedPromise;
+      assert.equal(revokedPayload.reason, 'manual_logout');
+    } finally {
+      if (clientSocket) clientSocket.disconnect();
+      if (consultantSocket) consultantSocket.disconnect();
+      await closeSocketServer(io);
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
