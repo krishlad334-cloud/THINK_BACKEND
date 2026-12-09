@@ -194,15 +194,25 @@ const createThought = async (req, res, next) => {
       console.warn('[Preferred Consultant Notification Error]', err.message)
     );
 
-    if (thought.user && typeof thought.populate === 'function') {
-      await thought.populate([{ path: 'user', select: 'name email role avatar' }]);
-    }
+    const responseThought =
+      req.user && typeof thought.toJSON === 'function'
+        ? {
+            ...thought.toJSON(),
+            user: {
+              _id: req.user._id,
+              name: req.user.name,
+              email: req.user.email,
+              role: req.user.role,
+              avatar: req.user.avatar || '',
+            },
+          }
+        : thought;
 
     return sendResponse(
       res,
       201,
       'Your thought has been submitted! Expect a solution within 24 hours.',
-      { thought }
+      { thought: responseThought }
     );
   } catch (err) {
     return next(err);
