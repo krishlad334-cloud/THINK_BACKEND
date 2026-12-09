@@ -142,6 +142,9 @@ const callLogSchema = new mongoose.Schema(
         if (!ret.id && ret._id) {
           ret.id = String(ret._id);
         }
+        if (!ret.callId && ret._id) {
+          ret.callId = String(ret._id);
+        }
         if (!ret.callerId && ret.caller) {
           ret.callerId = String(ret.caller._id || ret.caller);
         }

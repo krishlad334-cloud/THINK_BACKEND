@@ -69,7 +69,14 @@ const safeAck = (ack, payload) => {
 const withSocketHandler = (socket, eventName, handler) => async (payload = {}, ack) => {
   try {
     const data = await handler(payload || {});
-    safeAck(ack, { success: true, data: data ?? null });
+    const ackPayload = { success: true, data: data ?? null };
+    if (data && typeof data === 'object') {
+      if (data.callId !== undefined) ackPayload.callId = data.callId;
+      if (data.call !== undefined) ackPayload.call = data.call;
+      if (data.busy !== undefined) ackPayload.busy = data.busy;
+      if (data.code !== undefined) ackPayload.code = data.code;
+    }
+    safeAck(ack, ackPayload);
   } catch (err) {
     const statusCode = err?.statusCode || 500;
     const code = err?.data?.code || 'SOCKET_ERROR';
@@ -84,6 +91,9 @@ const withSocketHandler = (socket, eventName, handler) => async (payload = {}, a
       code,
       message,
       data: err?.data || null,
+      ...(err?.data?.busy !== undefined ? { busy: Boolean(err.data.busy) } : {}),
+      ...(err?.data?.callId !== undefined ? { callId: err.data.callId } : {}),
+      ...(err?.data?.call !== undefined ? { call: err.data.call } : {}),
     };
     safeAck(ack, errorPayload);
     socket.emit('call:error', errorPayload);
@@ -158,7 +168,9 @@ const initSocketServer = (httpServer) => {
         return next(err);
       }
 
+      socket.userId = String(resolved.user._id);
       socket.data.user = resolved.user;
+      socket.data.userId = socket.userId;
       socket.data.sid = resolved.decoded?.sid || null;
       return next();
     } catch (err) {
@@ -213,13 +225,20 @@ const initSocketServer = (httpServer) => {
 
         if (result.busy) {
           const busyErr = new AppError('User is currently on another call.', 409, {
-            code: 'CALLEE_BUSY',
+            code: 'USER_BUSY',
+            busy: true,
+            callId: result.call ? String(result.call._id) : null,
             call: result.call,
           });
           throw busyErr;
         }
 
-        return result;
+        return {
+          ...result,
+          callId: result.call ? String(result.call._id) : null,
+          busy: false,
+          code: null,
+        };
       })
     );
 
@@ -345,31 +364,37 @@ const initSocketServer = (httpServer) => {
 
     socket.on(
       'call:upgrade-request',
-      withSocketHandler(socket, 'call:upgrade-request', (payload) =>
-        relayWebRTCSignal({
+      withSocketHandler(socket, 'call:upgrade-request', (payload) => {
+        const requestedType =
+          (payload.toCallType || payload.targetType) === 'audio' ? 'audio' : 'video';
+        return relayWebRTCSignal({
           callId: payload.callId,
           fromUser: user,
           eventName: 'call:upgrade-request',
           payload: {
-            targetType: payload.targetType === 'audio' ? 'audio' : 'video',
+            targetType: requestedType,
+            toCallType: requestedType,
           },
-        })
-      )
+        });
+      })
     );
 
     socket.on(
       'call:upgrade-response',
-      withSocketHandler(socket, 'call:upgrade-response', (payload) =>
-        relayWebRTCSignal({
+      withSocketHandler(socket, 'call:upgrade-response', (payload) => {
+        const requestedType =
+          (payload.toCallType || payload.targetType) === 'audio' ? 'audio' : 'video';
+        return relayWebRTCSignal({
           callId: payload.callId,
           fromUser: user,
           eventName: 'call:upgrade-response',
           payload: {
             accepted: Boolean(payload.accepted),
-            targetType: payload.targetType === 'audio' ? 'audio' : 'video',
+            targetType: requestedType,
+            toCallType: requestedType,
           },
-        })
-      )
+        });
+      })
     );
 
     socket.on(

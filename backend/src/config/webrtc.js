@@ -1,8 +1,10 @@
 /**
  * WebRTC STUN/TURN ICE configuration and call timing defaults.
- * Works out-of-the-box with free STUN servers and supports optional TURN
- * credentials via environment variables for strict NAT/firewall networks.
+ * Supports static TURN credentials, Coturn HMAC-SHA1 time-limited credentials,
+ * Metered.ca TURN API, Twilio NTS, and custom ICE_SERVERS_JSON, falling back
+ * gracefully to public STUN servers when no TURN variables are configured.
  */
+const crypto = require('crypto');
 
 const DEFAULT_STUN_SERVERS = [
   {
@@ -17,9 +19,16 @@ const DEFAULT_STUN_SERVERS = [
 
 const DEFAULT_RING_TIMEOUT_MS = 45000;
 const DEFAULT_DISCONNECT_GRACE_MS = 15000;
-const METERED_CACHE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_TURN_TTL_SECONDS = 12 * 60 * 60;
+const DYNAMIC_ICE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 let meteredCache = {
+  key: '',
+  expiresAt: 0,
+  servers: null,
+};
+
+let twilioCache = {
   key: '',
   expiresAt: 0,
   servers: null,
@@ -46,17 +55,53 @@ const getCallTimingConfig = () => ({
   ),
 });
 
+const isTurnsUrl = (url) => /^turns:/i.test(String(url || '').trim());
+
 const isTurnServerEntry = (entry) => {
   if (!entry || !entry.urls) return false;
   const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
   return urls.some((u) => /^turns?:/i.test(String(u || '').trim()));
 };
 
+const hasTlsTurnEntry = (entry) => {
+  if (!entry || !entry.urls) return false;
+  const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+  return urls.some(isTurnsUrl);
+};
+
+const sortTurnUrlsTlsFirst = (urls = []) =>
+  [...new Set(urls.map((u) => String(u || '').trim()).filter(Boolean))].sort((a, b) => {
+    const aTls = isTurnsUrl(a) ? 0 : 1;
+    const bTls = isTurnsUrl(b) ? 0 : 1;
+    if (aTls !== bTls) return aTls - bTls;
+    const a443 = /:443(?:[?]|$)/.test(a) ? 0 : 1;
+    const b443 = /:443(?:[?]|$)/.test(b) ? 0 : 1;
+    return a443 - b443;
+  });
+
+const prioritizeIceServers = (servers = []) => {
+  const tlsTurn = [];
+  const plainTurn = [];
+  const stunOnly = [];
+
+  servers.forEach((entry) => {
+    if (hasTlsTurnEntry(entry)) {
+      tlsTurn.push(entry);
+    } else if (isTurnServerEntry(entry)) {
+      plainTurn.push(entry);
+    } else {
+      stunOnly.push(entry);
+    }
+  });
+
+  return [...stunOnly, ...tlsTurn, ...plainTurn];
+};
+
 const sanitizeIceServerEntry = (entry) => {
   if (!entry || typeof entry !== 'object') return null;
 
   const rawUrls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
-  const urls = rawUrls.map((u) => String(u || '').trim()).filter(Boolean);
+  const urls = sortTurnUrlsTlsFirst(rawUrls);
   if (urls.length === 0) return null;
 
   const cleaned = { urls: urls.length === 1 ? urls[0] : urls };
@@ -83,28 +128,65 @@ const parseCustomIceServersJson = () => {
   }
 };
 
-const buildStaticTurnServers = () => {
-  const rawUrls = String(process.env.TURN_URLS || '')
-    .split(',')
-    .map((u) => u.trim())
-    .filter(Boolean);
+const generateCoturnHmacCredentials = (secret, userId = 'overthink') => {
+  const ttlSeconds = clampNumber(
+    process.env.TURN_CREDENTIAL_TTL_SECONDS,
+    DEFAULT_TURN_TTL_SECONDS,
+    60,
+    7 * 24 * 60 * 60
+  );
+  const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const safeIdentity = String(userId || 'overthink')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48) || 'overthink';
+  const username = `${expiry}:${safeIdentity}`;
+  const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+  return { username, credential };
+};
 
-  if (rawUrls.length === 0) return [];
+const buildStaticTurnServers = ({ userId = null } = {}) => {
+  const splitList = (raw) =>
+    String(raw || '')
+      .split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
 
-  const server = {
-    urls: rawUrls.length === 1 ? rawUrls[0] : rawUrls,
+  const turnsUrls = splitList(process.env.TURNS_URL);
+  const turnUrls = splitList(process.env.TURN_URL);
+  const combinedUrls = splitList(process.env.TURN_URLS);
+
+  if (turnsUrls.length === 0 && turnUrls.length === 0 && combinedUrls.length === 0) {
+    return [];
+  }
+
+  const turnSecret = String(process.env.TURN_SECRET || process.env.COTURN_SECRET || '').trim();
+  let username = String(process.env.TURN_USERNAME || '').trim();
+  let credential = String(process.env.TURN_CREDENTIAL || '').trim();
+
+  if (turnSecret && (!username || !credential)) {
+    const generated = generateCoturnHmacCredentials(turnSecret, userId);
+    username = generated.username;
+    credential = generated.credential;
+  }
+
+  const makeEntry = (urls) => {
+    const entry = { urls: urls.length === 1 ? urls[0] : urls };
+    if (username) entry.username = username;
+    if (credential) entry.credential = credential;
+    return entry;
   };
 
-  const username = String(process.env.TURN_USERNAME || '').trim();
-  const credential = String(process.env.TURN_CREDENTIAL || '').trim();
-  if (username) server.username = username;
-  if (credential) server.credential = credential;
-
-  return [server];
+  const entries = [];
+  if (turnsUrls.length > 0) entries.push(makeEntry(turnsUrls));
+  if (turnUrls.length > 0) entries.push(makeEntry(turnUrls));
+  if (combinedUrls.length > 0) entries.push(makeEntry(combinedUrls));
+  return entries;
 };
 
 const resolveMeteredEndpoint = () => {
-  const apiKey = String(process.env.METERED_TURN_API_KEY || '').trim();
+  const apiKey = String(
+    process.env.METERED_API_KEY || process.env.METERED_TURN_API_KEY || ''
+  ).trim();
   if (!apiKey) return null;
 
   const explicitUrl = String(process.env.METERED_TURN_URL || '').trim();
@@ -115,10 +197,13 @@ const resolveMeteredEndpoint = () => {
       : `${explicitUrl}${separator}apiKey=${encodeURIComponent(apiKey)}`;
   }
 
-  const domain = String(process.env.METERED_TURN_DOMAIN || '')
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/\/+$/, '');
+  const rawDomain = String(process.env.METERED_TURN_DOMAIN || '').trim();
+  const appName = String(process.env.METERED_APP_NAME || '').trim();
+  const domain = rawDomain
+    ? rawDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+    : appName
+      ? `${appName.replace(/\.metered\.live$/i, '')}.metered.live`
+      : '';
   if (!domain) return null;
 
   return `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`;
@@ -151,7 +236,7 @@ const fetchMeteredTurnServers = async () => {
 
     meteredCache = {
       key: endpoint,
-      expiresAt: Date.now() + METERED_CACHE_TTL_MS,
+      expiresAt: Date.now() + DYNAMIC_ICE_CACHE_TTL_MS,
       servers: cleaned,
     };
     return cleaned;
@@ -163,22 +248,88 @@ const fetchMeteredTurnServers = async () => {
   }
 };
 
+const fetchTwilioNtsServers = async () => {
+  const accountSid = String(process.env.TWILIO_ACCOUNT_SID || '').trim();
+  const authToken = String(process.env.TWILIO_AUTH_TOKEN || '').trim();
+  if (!accountSid || !authToken) return [];
+
+  const cacheKey = accountSid;
+  if (
+    twilioCache.servers &&
+    twilioCache.key === cacheKey &&
+    Date.now() < twilioCache.expiresAt
+  ) {
+    return twilioCache.servers;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  if (typeof timeout.unref === 'function') timeout.unref();
+
+  try {
+    const basicAuth = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
+    const response = await fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Tokens.json`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const payload = await response.json();
+    const rawList = Array.isArray(payload?.ice_servers) ? payload.ice_servers : [];
+    const cleaned = rawList
+      .map((item) =>
+        sanitizeIceServerEntry({
+          urls: item.urls || item.url,
+          username: item.username,
+          credential: item.credential,
+        })
+      )
+      .filter(Boolean);
+
+    const ttlSeconds = Number(payload?.ttl) || 600;
+    const cacheMs = Math.min(DYNAMIC_ICE_CACHE_TTL_MS, Math.max(30_000, (ttlSeconds - 60) * 1000));
+    twilioCache = {
+      key: cacheKey,
+      expiresAt: Date.now() + cacheMs,
+      servers: cleaned,
+    };
+    return cleaned;
+  } catch (err) {
+    console.warn('[WebRTC] Twilio NTS lookup failed, falling back to STUN/static ICE:', err.message);
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
 /**
  * Returns WebRTC RTCIceServer configuration and call timing settings.
  */
-const getWebRTCConfig = async () => {
+const getWebRTCConfig = async ({ userId = null } = {}) => {
   const baseStun =
     process.env.WEBRTC_DISABLE_DEFAULT_STUN === 'true' ? [] : [...DEFAULT_STUN_SERVERS];
   const customJsonServers = parseCustomIceServersJson();
-  const staticTurnServers = buildStaticTurnServers();
-  const meteredServers = await fetchMeteredTurnServers();
+  const staticTurnServers = buildStaticTurnServers({ userId });
+  const [meteredServers, twilioServers] = await Promise.all([
+    fetchMeteredTurnServers(),
+    fetchTwilioNtsServers(),
+  ]);
 
-  const iceServers = [
+  const iceServers = prioritizeIceServers([
     ...baseStun,
     ...customJsonServers,
     ...staticTurnServers,
     ...meteredServers,
-  ];
+    ...twilioServers,
+  ]);
 
   const { ringTimeoutMs, disconnectGraceMs } = getCallTimingConfig();
   return {

@@ -143,16 +143,21 @@ const expireStaleRingingCalls = async () => {
 const emitCallLifecycleEvent = (call, eventName, extraPayload = {}) => {
   if (!call) return;
   const serializedCall = typeof call.toJSON === 'function' ? call.toJSON() : call;
-  const payload = {
-    callId: String(call._id),
-    call: serializedCall,
-    conversationId: call.conversation ? String(call.conversation) : null,
-    thoughtId: call.thought ? String(call.thought) : call.thoughtIdRaw || null,
-    callType: call.callType,
-    status: call.status,
-    durationSeconds: call.durationSeconds || 0,
-    ...extraPayload,
-  };
+    const payload = {
+      callId: String(call._id),
+      call: serializedCall,
+      conversationId: call.conversation ? String(call.conversation) : null,
+      thoughtId: call.thought ? String(call.thought) : call.thoughtIdRaw || null,
+      caller: call.caller || null,
+      callee: call.callee || null,
+      callType: call.callType,
+      status: call.status,
+      startedAt: call.startedAt || null,
+      acceptedAt: call.acceptedAt || null,
+      ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
+      durationSeconds: call.durationSeconds || 0,
+      ...extraPayload,
+    };
 
   if (call.caller) emitToUser(call.caller, eventName, payload);
   if (call.callee) emitToUser(call.callee, eventName, payload);
@@ -482,8 +487,16 @@ const initiateCallSession = async ({
     $or: [{ caller: callerUser._id }, { callee: callerUser._id }],
   });
   if (existingCallerCall) {
+    emitToUser(callerUser._id, 'call:busy', {
+      callId: String(existingCallerCall._id),
+      call: typeof existingCallerCall.toJSON === 'function' ? existingCallerCall.toJSON() : existingCallerCall,
+      busy: true,
+      code: 'USER_BUSY',
+      message: 'You already have an active or ringing call.',
+    });
     throw new AppError('You already have an active or ringing call.', 409, {
       code: 'CALLER_BUSY',
+      busy: true,
       activeCallId: String(existingCallerCall._id),
     });
   }
@@ -521,6 +534,8 @@ const initiateCallSession = async ({
     emitToUser(callerUser._id, 'call:busy', {
       callId: String(busyCall._id),
       call: busyCall.toJSON(),
+      busy: true,
+      code: 'USER_BUSY',
       message: `${context.calleeUser.name} is currently on another call.`,
     });
 

@@ -1,7 +1,7 @@
 const CallLog = require('../models/CallLog');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
-const { getWebRTCConfig } = require('../config/webrtc');
+const { getWebRTCConfig, getCallTimingConfig } = require('../config/webrtc');
 const { isUserOnline } = require('../realtime/ioRegistry');
 const {
   OBJECT_ID_HEX_REGEX,
@@ -56,9 +56,24 @@ const getCalls = async (req, res, next) => {
   }
 };
 
-const getIceServers = async (_req, res, next) => {
+const buildNormalizedCallFields = (call) => {
+  if (!call) return {};
+  const serialized = typeof call.toJSON === 'function' ? call.toJSON() : call;
+  return {
+    callId: serialized.callId || (serialized._id ? String(serialized._id) : null),
+    caller: serialized.caller || null,
+    callee: serialized.callee || null,
+    callType: serialized.callType || 'video',
+    status: serialized.status || 'active',
+    startedAt: serialized.startedAt || null,
+    acceptedAt: serialized.acceptedAt || null,
+    ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
+  };
+};
+
+const getIceServers = async (req, res, next) => {
   try {
-    const config = await getWebRTCConfig();
+    const config = await getWebRTCConfig({ userId: req.user?._id || null });
     return sendResponse(res, 200, 'WebRTC ICE server configuration fetched.', {
       iceServers: config.iceServers,
       hasTurn: config.hasTurn,
@@ -72,7 +87,10 @@ const getIceServers = async (_req, res, next) => {
 const getActiveCall = async (req, res, next) => {
   try {
     const state = await getActiveCallForUser(req.user._id);
-    return sendResponse(res, 200, 'Active call state fetched.', state);
+    return sendResponse(res, 200, 'Active call state fetched.', {
+      ...state,
+      ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
+    });
   } catch (err) {
     return next(err);
   }
@@ -101,7 +119,10 @@ const getCallById = async (req, res, next) => {
       return next(new AppError('You do not have permission to view this call.', 403));
     }
 
-    return sendResponse(res, 200, 'Call session fetched.', { call });
+    return sendResponse(res, 200, 'Call session fetched.', {
+      call,
+      ...buildNormalizedCallFields(call),
+    });
   } catch (err) {
     return next(err);
   }
@@ -125,12 +146,15 @@ const initiateCall = async (req, res, next) => {
       return next(
         new AppError('User is currently on another call.', 409, {
           code: 'CALLEE_BUSY',
+          busy: true,
+          ...buildNormalizedCallFields(result.call),
           call: result.call,
         })
       );
     }
 
     return sendResponse(res, 201, 'Call initiated and ringing recipient.', {
+      ...buildNormalizedCallFields(result.call),
       call: result.call,
       calleeOnline: result.calleeOnline,
       ringTimeoutMs: result.ringTimeoutMs,
@@ -163,6 +187,8 @@ const startCall = async (req, res, next) => {
       return next(
         new AppError('User is currently on another call.', 409, {
           code: 'CALLEE_BUSY',
+          busy: true,
+          ...buildNormalizedCallFields(result.call),
           call: result.call,
         })
       );
@@ -174,6 +200,7 @@ const startCall = async (req, res, next) => {
         : 'Call session started.';
 
     return sendResponse(res, 201, message, {
+      ...buildNormalizedCallFields(result.call),
       call: result.call,
       calleeOnline: result.calleeOnline,
       ringTimeoutMs: result.ringTimeoutMs,
@@ -191,6 +218,7 @@ const acceptCall = async (req, res, next) => {
     });
 
     return sendResponse(res, 200, 'Call accepted.', {
+      ...buildNormalizedCallFields(result.call),
       call: result.call,
       alreadyActive: result.alreadyActive,
       pendingOffer: result.pendingOffer || null,
@@ -209,6 +237,7 @@ const rejectCall = async (req, res, next) => {
     });
 
     return sendResponse(res, 200, 'Call declined.', {
+      ...buildNormalizedCallFields(result.call),
       call: result.call,
       alreadyEnded: result.alreadyEnded,
     });
@@ -227,6 +256,7 @@ const endCall = async (req, res, next) => {
     });
 
     return sendResponse(res, 200, 'Call session saved.', {
+      ...buildNormalizedCallFields(result.call),
       call: result.call,
     });
   } catch (err) {

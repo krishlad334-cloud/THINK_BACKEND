@@ -150,6 +150,50 @@ describe('WebRTC ICE & Call Configuration', () => {
     assert.ok(config.iceServers.length >= 1);
     assert.equal(config.hasTurn, false);
   });
+
+  it('supports TURN_URL/TURNS_URL with Coturn HMAC-SHA1 credentials and prioritizes TLS turns: relays', async () => {
+    process.env.TURN_URL = 'turn:relay.example.com:3478';
+    process.env.TURNS_URL = 'turns:relay.example.com:443?transport=tcp';
+    process.env.TURN_SECRET = 'super_secret_coturn_key_never_exposed';
+
+    const config = await getWebRTCConfig({ userId: '507f1f77bcf86cd799439011' });
+    assert.equal(config.hasTurn, true);
+    const turnEntries = config.iceServers.filter(
+      (item) =>
+        (typeof item.urls === 'string' && /^turns?:/i.test(item.urls)) ||
+        (Array.isArray(item.urls) && item.urls.some((u) => /^turns?:/i.test(u)))
+    );
+    assert.equal(turnEntries.length, 2);
+    assert.match(String(turnEntries[0].urls), /^turns:.*:443/);
+    assert.match(String(turnEntries[1].urls), /^turn:/);
+    assert.match(turnEntries[0].username, /^\d+:507f1f77bcf86cd799439011$/);
+    assert.ok(turnEntries[0].credential);
+    assert.equal(JSON.stringify(config.iceServers).includes('super_secret_coturn_key_never_exposed'), false);
+  });
+
+  it('fetches dynamic Metered TURN credentials via METERED_APP_NAME + METERED_API_KEY without leaking API key', async () => {
+    process.env.METERED_APP_NAME = 'overthink-demo';
+    process.env.METERED_API_KEY = 'secret_metered_api_key_123';
+
+    stubMethod(global, 'fetch', async (url) => {
+      assert.match(String(url), /^https:\/\/overthink-demo\.metered\.live\/api\/v1\/turn\/credentials\?apiKey=secret_metered_api_key_123/);
+      return {
+        ok: true,
+        json: async () => [
+          { urls: 'turn:a.relay.metered.ca:80', username: 'u1', credential: 'c1' },
+          { urls: 'turns:a.relay.metered.ca:443?transport=tcp', username: 'u1', credential: 'c1' },
+        ],
+      };
+    });
+
+    const config = await getWebRTCConfig();
+    assert.equal(config.hasTurn, true);
+    assert.equal(JSON.stringify(config).includes('secret_metered_api_key_123'), false);
+    const firstTurn = config.iceServers.find((entry) =>
+      String(entry.urls).startsWith('turn')
+    );
+    assert.match(String(firstTurn.urls), /^turns:/);
+  });
 });
 
 describe('Call Validators', () => {
@@ -571,15 +615,19 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
 
       const initAck = await emitWithAck(clientSocket, 'call:initiate', {
         conversationId: String(convId),
+        callerId: String(consultantId), // Spoof attempt must be ignored in favor of verified JWT user
         callType: 'video',
       });
       assert.equal(initAck.success, true);
+      assert.equal(initAck.callId, String(callId));
+      assert.equal(initAck.busy, false);
       assert.equal(initAck.data.calleeOnline, true);
 
       const [incomingPayload, ringingPayload] = await Promise.all([incomingPromise, ringingPromise]);
       assert.equal(incomingPayload.callId, String(callId));
       assert.equal(incomingPayload.callType, 'video');
       assert.equal(incomingPayload.caller.name, 'Client Asha');
+      assert.equal(String(incomingPayload.caller._id), String(clientId));
       assert.equal(ringingPayload.callId, String(callId));
 
       // 4. Consultant accepts call -> Client receives call:accepted
@@ -591,24 +639,30 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       const acceptedPayload = await acceptedPromise;
       assert.equal(acceptedPayload.callId, String(callId));
 
-      // 5. WebRTC SDP Offer / Answer / ICE Candidate & Media Toggle Relay
+      // 5. WebRTC SDP Offer / Answer / ICE Candidate (verbatim DTLS a=fingerprint:) & Upgrade / Media Relay
+      const offerSdpText =
+        'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\n';
       const offerPromise = waitForSocketEvent(consultantSocket, 'call:offer');
       const offerAck = await emitWithAck(clientSocket, 'call:offer', {
         callId: String(callId),
-        sdp: { type: 'offer', sdp: 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n' },
+        sdp: { type: 'offer', sdp: offerSdpText },
       });
       assert.equal(offerAck.success, true);
       const relayedOffer = await offerPromise;
       assert.equal(relayedOffer.sdp.type, 'offer');
+      assert.equal(relayedOffer.sdp.sdp, offerSdpText);
 
+      const answerSdpText =
+        'v=0\r\no=- 456 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 11:22:33:44:55:66:77:88:99:00:AA:BB:CC:DD:EE:FF:11:22:33:44:55:66:77:88:99:00:AA:BB:CC:DD:EE:FF\r\n';
       const answerPromise = waitForSocketEvent(clientSocket, 'call:answer');
       const answerAck = await emitWithAck(consultantSocket, 'call:answer', {
         callId: String(callId),
-        sdp: { type: 'answer', sdp: 'v=0\r\no=- 456 2 IN IP4 127.0.0.1\r\n' },
+        sdp: { type: 'answer', sdp: answerSdpText },
       });
       assert.equal(answerAck.success, true);
       const relayedAnswer = await answerPromise;
       assert.equal(relayedAnswer.sdp.type, 'answer');
+      assert.equal(relayedAnswer.sdp.sdp, answerSdpText);
 
       const icePromise = waitForSocketEvent(consultantSocket, 'call:ice-candidate');
       await emitWithAck(clientSocket, 'call:ice-candidate', {
@@ -617,6 +671,25 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       });
       const relayedIce = await icePromise;
       assert.match(relayedIce.candidate.candidate, /^candidate:1/);
+
+      const upgradeReqPromise = waitForSocketEvent(consultantSocket, 'call:upgrade-request');
+      await emitWithAck(clientSocket, 'call:upgrade-request', {
+        callId: String(callId),
+        toCallType: 'video',
+      });
+      const relayedUpgradeReq = await upgradeReqPromise;
+      assert.equal(relayedUpgradeReq.toCallType, 'video');
+      assert.equal(relayedUpgradeReq.targetType, 'video');
+
+      const upgradeResPromise = waitForSocketEvent(clientSocket, 'call:upgrade-response');
+      await emitWithAck(consultantSocket, 'call:upgrade-response', {
+        callId: String(callId),
+        accepted: true,
+        toCallType: 'video',
+      });
+      const relayedUpgradeRes = await upgradeResPromise;
+      assert.equal(relayedUpgradeRes.accepted, true);
+      assert.equal(relayedUpgradeRes.toCallType, 'video');
 
       const mediaPromise = waitForSocketEvent(consultantSocket, 'call:media-state');
       await emitWithAck(clientSocket, 'call:media-state', {
@@ -642,6 +715,141 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       if (unauthSocket) unauthSocket.disconnect();
       if (clientSocket) clientSocket.disconnect();
       if (consultantSocket) consultantSocket.disconnect();
+      await closeSocketServer(io);
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('enforces multi-device call:answered-elsewhere, unauthorized participant block, and normalized REST fields', async () => {
+    process.env.JWT_SECRET = 'test_multidevice_call_secret_1234567890';
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const strangerId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const callId = new mongoose.Types.ObjectId();
+
+    const consultantSid1 = 'a'.repeat(48);
+    const consultantSid2 = 'b'.repeat(48);
+    const strangerSid = 'c'.repeat(48);
+    const secret = 'multi-device-secret-1234567890';
+
+    const token1 = jwt.sign({ id: String(consultantId), role: 'consultant', sid: consultantSid1 }, process.env.JWT_SECRET);
+    const token2 = jwt.sign({ id: String(consultantId), role: 'consultant', sid: consultantSid2 }, process.env.JWT_SECRET);
+    const strangerToken = jwt.sign({ id: String(strangerId), role: 'user', sid: strangerSid }, process.env.JWT_SECRET);
+
+    const activeCallDoc = wrapDoc({
+      _id: callId,
+      caller: clientId,
+      callee: consultantId,
+      participants: [clientId, consultantId],
+      conversation: convId,
+      callType: 'audio',
+      status: 'ringing',
+      startedAt: new Date(),
+      acceptedAt: null,
+      durationSeconds: 0,
+    });
+
+    stubMethod(AuthSession, 'findOne', async ({ sid }) => ({
+      _id: new mongoose.Types.ObjectId(),
+      sid,
+      user: sid === strangerSid ? strangerId : consultantId,
+      tabBound: true,
+      tabSecretHash: sessionManager.hashTabSecret(secret),
+      isActive: true,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      lastActivityAt: new Date(),
+    }));
+    stubMethod(User, 'findById', (id) => {
+      const resolveUser = async () =>
+        String(id) === String(strangerId)
+          ? { _id: strangerId, name: 'Stranger', role: 'user', avatar: '' }
+          : { _id: consultantId, name: 'Dr. Roy', role: 'consultant', avatar: '' };
+      const p = resolveUser();
+      p.select = async () => resolveUser();
+      return p;
+    });
+    stubMethod(Conversation, 'find', () => ({
+      select: () => ({ lean: async () => [] }),
+    }));
+    stubMethod(CallLog, 'find', () => ({ sort: async () => [] }));
+    stubMethod(CallLog, 'findOne', async () => null);
+    stubMethod(CallLog, 'findById', async () => activeCallDoc);
+    stubMethod(CallLog, 'findOneAndUpdate', async (_filter, update) => {
+      Object.assign(activeCallDoc, update.$set);
+      return activeCallDoc;
+    });
+
+    const server = http.createServer(app);
+    const io = initSocketServer(server);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let socket1;
+    let socket2;
+    let strangerSocket;
+    try {
+      socket1 = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: token1, sid: consultantSid1, tabSecret: secret },
+        reconnection: false,
+      });
+      socket2 = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: token2, sid: consultantSid2, tabSecret: secret },
+        reconnection: false,
+      });
+      strangerSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: strangerToken, sid: strangerSid, tabSecret: secret },
+        reconnection: false,
+      });
+
+      await Promise.all([
+        waitForSocketEvent(socket1, 'connect'),
+        waitForSocketEvent(socket2, 'connect'),
+        waitForSocketEvent(strangerSocket, 'connect'),
+      ]);
+
+      // Stranger cannot relay SDP offer for someone else's callId
+      const strangerOfferAck = await emitWithAck(strangerSocket, 'call:offer', {
+        callId: String(callId),
+        sdp: { type: 'offer', sdp: 'v=0\r\n' },
+      });
+      assert.equal(strangerOfferAck.success, false);
+      assert.equal(strangerOfferAck.statusCode, 403);
+
+      // Accepting on device 1 notifies device 2 with call:answered-elsewhere
+      const elsewherePromise = waitForSocketEvent(socket2, 'call:answered-elsewhere');
+      const acceptAck = await emitWithAck(socket1, 'call:accept', { callId: String(callId) });
+      assert.equal(acceptAck.success, true);
+      const elsewherePayload = await elsewherePromise;
+      assert.equal(elsewherePayload.callId, String(callId));
+
+      // REST controller acceptCall returns normalized callId, caller, callee, callType, status, startedAt, acceptedAt, ringTimeoutMs
+      const restRes = createMockRes();
+      await callController.acceptCall(
+        { params: { id: String(callId) }, user: { _id: consultantId, role: 'consultant' } },
+        restRes,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.equal(restRes.statusCode, 200);
+      assert.equal(restRes.body.data.callId, String(callId));
+      assert.equal(String(restRes.body.data.caller), String(clientId));
+      assert.equal(String(restRes.body.data.callee), String(consultantId));
+      assert.equal(restRes.body.data.callType, 'audio');
+      assert.equal(restRes.body.data.status, 'active');
+      assert.ok(restRes.body.data.startedAt);
+      assert.ok(restRes.body.data.acceptedAt);
+      assert.equal(restRes.body.data.ringTimeoutMs, 45000);
+    } finally {
+      if (socket1) socket1.disconnect();
+      if (socket2) socket2.disconnect();
+      if (strangerSocket) strangerSocket.disconnect();
       await closeSocketServer(io);
       await new Promise((resolve) => server.close(resolve));
     }
