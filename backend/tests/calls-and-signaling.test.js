@@ -672,6 +672,15 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       const relayedIce = await icePromise;
       assert.match(relayedIce.candidate.candidate, /^candidate:1/);
 
+      const endOfCandidatesPromise = waitForSocketEvent(consultantSocket, 'call:ice-candidate');
+      const endOfCandidatesAck = await emitWithAck(clientSocket, 'call:ice-candidate', {
+        callId: String(callId),
+        candidate: null,
+      });
+      assert.equal(endOfCandidatesAck.success, true);
+      const relayedEndOfCandidates = await endOfCandidatesPromise;
+      assert.equal(relayedEndOfCandidates.candidate, null);
+
       const upgradeReqPromise = waitForSocketEvent(consultantSocket, 'call:upgrade-request');
       await emitWithAck(clientSocket, 'call:upgrade-request', {
         callId: String(callId),

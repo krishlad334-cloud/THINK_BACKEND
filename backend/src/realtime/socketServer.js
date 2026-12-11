@@ -338,7 +338,11 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:ice-candidate',
       withSocketHandler(socket, 'call:ice-candidate', (payload) => {
-        if (!payload?.candidate) {
+        if (
+          !payload ||
+          !Object.prototype.hasOwnProperty.call(payload, 'candidate') ||
+          payload.candidate === undefined
+        ) {
           throw new AppError('WebRTC ICE candidate is required.', 400);
         }
         return relayWebRTCSignal({

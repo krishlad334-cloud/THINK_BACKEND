@@ -77,6 +77,12 @@ THINK_BACKEND/
 | `BREVO_API_KEY` | Brevo API key (`EMAIL_PROVIDER=brevo`) | Optional |
 | `EMAIL_API_KEY` | Optional shared fallback API key for `resend`/`brevo` | Optional |
 | `EMAIL_HOST` / `EMAIL_PORT` / `EMAIL_SECURE` / `EMAIL_USER` / `EMAIL_PASS` | Nodemailer SMTP settings (`EMAIL_PROVIDER=smtp`) | Optional |
+| `TURN_URL` / `TURNS_URL` / `TURN_URLS` | Comma-separated TURN relay URLs for WebRTC calls; configure a TURN service for reliable connections across restrictive NATs/firewalls | Strongly recommended |
+| `TURN_USERNAME` / `TURN_CREDENTIAL` | Static TURN credentials used with the TURN URLs | Required when your TURN service uses static credentials |
+| `TURN_SECRET` (or `COTURN_SECRET`) | Coturn shared secret; the backend generates time-limited per-user TURN credentials | Alternative to static TURN credentials |
+| `ICE_SERVERS_JSON` | JSON array of custom WebRTC ICE server entries, including optional TURN usernames and credentials | Optional |
+| `METERED_TURN_DOMAIN` / `METERED_API_KEY` or `METERED_APP_NAME` / `METERED_API_KEY` | Fetches dynamic TURN credentials from Metered | Optional |
+| `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | Fetches dynamic ICE credentials from Twilio NTS | Optional |
 
 ---
 
