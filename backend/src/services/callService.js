@@ -722,10 +722,19 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
     );
   }
 
-  emitCallLifecycleEvent(updated, 'call:accepted', {
+  // Acceptance is directional: only the caller transitions from ringing to active.
+  // Broadcasting this event back to the accepting callee can make an incoming-call
+  // screen treat its own pickup as a remote lifecycle change and immediately close.
+  const acceptedPayload = {
+    callId: String(updated._id),
+    call: typeof updated.toJSON === 'function' ? updated.toJSON() : updated,
+    conversationId: updated.conversation ? String(updated.conversation) : null,
+    callType: updated.callType,
+    status: updated.status,
     acceptedAt: now.toISOString(),
     acceptedBy: toUserSummary(user),
-  });
+  };
+  emitContractEvent(updated.caller, 'call:accepted', acceptedPayload);
 
   return { call: updated, alreadyActive: false, pendingOffer };
 };
