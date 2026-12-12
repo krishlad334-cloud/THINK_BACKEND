@@ -1092,6 +1092,27 @@ const handleUserSocketConnected = async (socket) => {
         calleeOnline: true,
       });
     }
+
+    // Rehydrate the caller's state after a socket reconnect. Without this,
+    // the caller can remain on the ringing screen even though the callee
+    // already accepted the call while the caller was reconnecting.
+    if (call.status === 'active' && idsEqual(call.caller, user._id)) {
+      const acceptedPayload = {
+        callId: String(call._id),
+        call: call.toJSON(),
+        conversationId: call.conversation ? String(call.conversation) : null,
+        callType: call.callType,
+        status: 'active',
+        acceptedAt: call.acceptedAt || null,
+        acceptedBy: {
+          _id: call.callee,
+          name: call.calleeName || '',
+          avatar: call.calleeAvatar || '',
+        },
+      };
+      socket.emit('call:accepted', acceptedPayload);
+      socket.emit('call-accepted', acceptedPayload);
+    }
   }
 };
 
