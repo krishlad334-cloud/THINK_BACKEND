@@ -276,13 +276,29 @@ const initSocketServer = (httpServer) => {
 
     socket.on(
       'call:accept',
-      withSocketHandler(socket, 'call:accept', (payload) =>
-        acceptCallSession({
+      withSocketHandler(socket, 'call:accept', async (payload) => {
+        const result = await acceptCallSession({
           callId: payload.callId,
           user,
           socketId: socket.id,
-        })
-      )
+        });
+        // The accepting device already knows it accepted; give it a distinct
+        // event so it can enter the active-call screen without consuming the
+        // caller-only call-accepted transition.
+        socket.emit('call:connected', {
+          callId: String(result.call?._id || payload.callId),
+          call: result.call,
+          callType: result.call?.callType || null,
+          status: 'active',
+        });
+        socket.emit('call-connected', {
+          callId: String(result.call?._id || payload.callId),
+          call: result.call,
+          callType: result.call?.callType || null,
+          status: 'active',
+        });
+        return result;
+      })
     );
 
     socket.on(

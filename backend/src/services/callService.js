@@ -1113,6 +1113,17 @@ const handleUserSocketConnected = async (socket) => {
       socket.emit('call:accepted', acceptedPayload);
       socket.emit('call-accepted', acceptedPayload);
     }
+
+    if (call.status === 'active' && idsEqual(call.callee, user._id)) {
+      const connectedPayload = {
+        callId: String(call._id),
+        call: call.toJSON(),
+        callType: call.callType,
+        status: 'active',
+      };
+      socket.emit('call:connected', connectedPayload);
+      socket.emit('call-connected', connectedPayload);
+    }
   }
 };
 
