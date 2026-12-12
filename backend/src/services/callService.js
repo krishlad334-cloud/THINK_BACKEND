@@ -1054,7 +1054,7 @@ const handleUserSocketConnected = async (socket) => {
       const remainingMs = Math.max(1000, ringTimeoutMs - elapsedMs);
       const pendingOffer = pendingOffers.get(String(call._id))?.sdp || null;
 
-      socket.emit('call:incoming', {
+      const incomingPayload = {
         callId: String(call._id),
         call: call.toJSON(),
         conversationId: call.conversation ? String(call.conversation) : null,
@@ -1068,9 +1068,16 @@ const handleUserSocketConnected = async (socket) => {
         callee: toUserSummary(user),
         offer: pendingOffer,
         ringTimeoutMs: remainingMs,
-      });
+      };
+      socket.emit('call:incoming', incomingPayload);
+      socket.emit('incoming-call', incomingPayload);
 
       emitToUser(call.caller, 'call:ringing', {
+        callId: String(call._id),
+        call: call.toJSON(),
+        calleeOnline: true,
+      });
+      emitToUser(call.caller, 'call-ringing', {
         callId: String(call._id),
         call: call.toJSON(),
         calleeOnline: true,
