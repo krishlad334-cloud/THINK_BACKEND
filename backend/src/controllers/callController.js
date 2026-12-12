@@ -3,6 +3,7 @@ const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { getWebRTCConfig, getCallTimingConfig } = require('../config/webrtc');
 const { isUserOnline } = require('../realtime/ioRegistry');
+const User = require('../models/User');
 const {
   OBJECT_ID_HEX_REGEX,
   isCallParticipant,
@@ -103,6 +104,19 @@ const getPresence = async (req, res, next) => {
       userId,
       online: isUserOnline(userId),
     });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const registerDeviceToken = async (req, res, next) => {
+  try {
+    const token = String(req.body?.token || req.body?.fcmToken || '').trim();
+    if (!token || token.length > 4096) {
+      return next(new AppError('A valid FCM device token is required.', 400));
+    }
+    await User.findByIdAndUpdate(req.user._id, { $addToSet: { fcmTokens: token } });
+    return sendResponse(res, 200, 'Device token registered.', { registered: true });
   } catch (err) {
     return next(err);
   }
@@ -269,6 +283,7 @@ module.exports = {
   getIceServers,
   getActiveCall,
   getPresence,
+  registerDeviceToken,
   getCallById,
   initiateCall,
   startCall,

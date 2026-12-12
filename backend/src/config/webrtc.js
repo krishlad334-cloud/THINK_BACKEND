@@ -183,6 +183,12 @@ const buildStaticTurnServers = ({ userId = null } = {}) => {
   return entries;
 };
 
+const buildConfiguredStunServers = () => {
+  const urls = String(process.env.STUN_URLS || '')
+    .split(',').map((url) => url.trim()).filter((url) => /^stun:/i.test(url));
+  return urls.length ? [{ urls: urls.length === 1 ? urls[0] : urls }] : [];
+};
+
 const resolveMeteredEndpoint = () => {
   const apiKey = String(
     process.env.METERED_API_KEY || process.env.METERED_TURN_API_KEY || ''
@@ -325,6 +331,7 @@ const getWebRTCConfig = async ({ userId = null } = {}) => {
 
   const iceServers = prioritizeIceServers([
     ...baseStun,
+    ...buildConfiguredStunServers(),
     ...customJsonServers,
     ...staticTurnServers,
     ...meteredServers,

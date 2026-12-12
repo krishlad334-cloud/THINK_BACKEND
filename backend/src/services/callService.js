@@ -28,6 +28,8 @@ const TERMINAL_CALL_STATUSES = new Set([
 const ringTimers = new Map(); // Map<callIdStr, Timeout>
 const disconnectTimers = new Map(); // Map<userIdStr, Timeout>
 const pendingOffers = new Map(); // Map<callIdStr, { sdp, fromUserId }>
+// Ephemeral signaling state only. SDP and ICE are never persisted.
+const callSessions = new Map();
 
 const idsEqual = (a, b) => Boolean(a && b && String(a) === String(b));
 
@@ -102,6 +104,8 @@ const clearRingTimer = (callId) => {
     ringTimers.delete(key);
   }
   pendingOffers.delete(key);
+  const session = callSessions.get(key);
+  if (session?.timers) session.timers.ring = null;
 };
 
 const clearDisconnectTimer = (userId) => {
@@ -119,6 +123,34 @@ const clearAllCallTimers = () => {
   disconnectTimers.forEach((timer) => clearTimeout(timer));
   disconnectTimers.clear();
   pendingOffers.clear();
+  callSessions.clear();
+};
+
+const emitContractEvent = (userId, eventName, payload, options = {}) => {
+  emitToUser(userId, eventName, payload, options);
+  const aliases = {
+    'call:incoming': 'incoming-call', 'call:ringing': 'call-ringing',
+    'call:accepted': 'call-accepted', 'call:rejected': 'call-rejected',
+    'call:ended': 'call-ended', 'call:missed': 'call-failed',
+    'call:offer': 'webrtc-offer', 'call:answer': 'webrtc-answer',
+    'call:ice-candidate': 'ice-candidate',
+  };
+  if (aliases[eventName]) emitToUser(userId, aliases[eventName], payload, options);
+};
+
+const sendBackgroundCallPush = async ({ user, callId, caller, callType }) => {
+  const endpoint = String(process.env.FCM_SEND_URL || '').trim();
+  const accessToken = String(process.env.FCM_ACCESS_TOKEN || process.env.FCM_SERVER_KEY || '').trim();
+  if (!endpoint || !accessToken || !Array.isArray(user?.fcmTokens) || user.fcmTokens.length === 0) return;
+  await fetch(endpoint, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      registration_ids: user.fcmTokens,
+      priority: 'high',
+      data: { callId: String(callId), callerName: caller.name || '', callerAvatar: caller.avatar || '', callType },
+    }),
+  }).catch(() => {});
 };
 
 const expireStaleRingingCalls = async () => {
@@ -159,8 +191,8 @@ const emitCallLifecycleEvent = (call, eventName, extraPayload = {}) => {
       ...extraPayload,
     };
 
-  if (call.caller) emitToUser(call.caller, eventName, payload);
-  if (call.callee) emitToUser(call.callee, eventName, payload);
+  if (call.caller) emitContractEvent(call.caller, eventName, payload);
+  if (call.callee) emitContractEvent(call.callee, eventName, payload);
   emitToCall(call._id, eventName, payload);
 };
 
@@ -374,6 +406,8 @@ const handleRingTimeout = async (callId) => {
 
   if (!missedCall) return null;
 
+  callSessions.delete(String(callId));
+
   cleanupCallRooms(missedCall);
   emitCallLifecycleEvent(missedCall, 'call:missed', { reason: 'missed_timeout' });
   emitCallLifecycleEvent(missedCall, 'call:ended', { endReason: 'missed_timeout' });
@@ -395,6 +429,8 @@ const scheduleRingTimeout = (callId, timeoutMs) => {
   }, timeoutMs);
   if (typeof timer.unref === 'function') timer.unref();
   ringTimers.set(String(callId), timer);
+  const session = callSessions.get(String(callId));
+  if (session) session.timers.ring = timer;
 };
 
 const initiateCallSession = async ({
@@ -577,6 +613,12 @@ const initiateCallSession = async ({
     calleeMedia: { audioEnabled: true, videoEnabled: initialVideoEnabled },
   });
 
+  callSessions.set(String(call._id), {
+    callId: String(call._id), callerId: String(callerUser._id),
+    calleeId: String(context.calleeUser._id), callType: normalizedType,
+    status: 'ringing', createdAt: new Date(), timers: { ring: null, disconnect: null },
+  });
+
   if (offer) {
     pendingOffers.set(String(call._id), {
       sdp: offer,
@@ -600,10 +642,14 @@ const initiateCallSession = async ({
     ringTimeoutMs,
   };
 
-  emitToUser(context.calleeUser._id, 'call:incoming', incomingPayload);
+  emitContractEvent(context.calleeUser._id, 'call:incoming', incomingPayload);
+  if (!calleeOnline) {
+    const pushUser = await User.findById(context.calleeUser._id).select('+fcmTokens').catch(() => null);
+    await sendBackgroundCallPush({ user: pushUser, callId: call._id, caller: callerUser, callType: normalizedType });
+  }
 
   if (calleeOnline) {
-    emitToUser(callerUser._id, 'call:ringing', {
+    emitContractEvent(callerUser._id, 'call:ringing', {
       callId: String(call._id),
       call: call.toJSON(),
       calleeOnline: true,
@@ -654,6 +700,8 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
 
   const pendingOffer = pendingOffers.get(String(updated._id)) || null;
   clearRingTimer(updated._id);
+  const acceptedSession = callSessions.get(String(updated._id));
+  if (acceptedSession) acceptedSession.status = 'active';
   clearDisconnectTimer(updated.caller);
   clearDisconnectTimer(updated.callee);
 
@@ -664,6 +712,12 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
       user._id,
       'call:answered-elsewhere',
       { callId: String(updated._id) },
+      { exceptSocketId: socketId }
+    );
+    emitToUser(
+      user._id,
+      'call-dismissed',
+      { callId: String(updated._id), reason: 'answered-elsewhere' },
       { exceptSocketId: socketId }
     );
   }
@@ -712,6 +766,7 @@ const rejectCallSession = async ({ callId, user, reason = 'callee_rejected' }) =
   }
 
   clearRingTimer(updated._id);
+  callSessions.delete(String(updated._id));
   clearDisconnectTimer(updated.caller);
   clearDisconnectTimer(updated.callee);
   cleanupCallRooms(updated);
@@ -793,6 +848,7 @@ const endCallSession = async ({
   await call.save();
 
   clearRingTimer(call._id);
+  callSessions.delete(String(call._id));
   if (call.caller) clearDisconnectTimer(call.caller);
   if (call.callee) clearDisconnectTimer(call.callee);
   cleanupCallRooms(call);
@@ -903,7 +959,7 @@ const relayWebRTCSignal = async ({
 
   const peerId = getPeerUserId(call, fromUser._id);
   if (peerId) {
-    emitToUser(peerId, eventName, {
+    emitContractEvent(peerId, eventName, {
       ...payload,
       callId: String(call._id),
       fromUserId: String(fromUser._id),
@@ -1044,4 +1100,5 @@ module.exports = {
   handleRingTimeout,
   handleUserDisconnected,
   handleUserSocketConnected,
+  callSessions,
 };

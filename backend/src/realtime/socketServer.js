@@ -97,6 +97,13 @@ const withSocketHandler = (socket, eventName, handler) => async (payload = {}, a
     };
     safeAck(ack, errorPayload);
     socket.emit('call:error', errorPayload);
+    if (eventName.startsWith('call') || eventName.startsWith('webrtc') || eventName === 'ice-candidate') {
+      socket.emit('call-failed', {
+        callId: errorPayload.callId || payload?.callId || null,
+        reason: code,
+        message,
+      });
+    }
   }
 };
 
@@ -353,6 +360,23 @@ const initSocketServer = (httpServer) => {
         });
       })
     );
+
+    // Shared call contract aliases. Keep legacy colon events for existing web clients.
+    const aliasEvents = {
+      'initiate-call': 'call:initiate',
+      'accept-call': 'call:accept',
+      'reject-call': 'call:reject',
+      'call-ended': 'call:end',
+      'webrtc-offer': 'call:offer',
+      'webrtc-answer': 'call:answer',
+      'ice-candidate': 'call:ice-candidate',
+    };
+    Object.entries(aliasEvents).forEach(([alias, legacyEvent]) => {
+      socket.on(alias, (...args) => {
+        const listener = socket.listeners(legacyEvent)[0];
+        if (listener) listener(...args);
+      });
+    });
 
     socket.on(
       'call:media-state',

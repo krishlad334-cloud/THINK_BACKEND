@@ -102,6 +102,21 @@ All responses share `{ "success": boolean, "message": string, "data": any }`.
 - **`/api/newsletter`**: `POST /`
 - **Real-Time Socket.IO (`/` on same HTTP port)**: JWT + tab-session authenticated WebSocket/polling signaling for audio/video calls (`call:initiate`, `call:incoming`, `call:ring-ack`, `call:ringing`, `call:accept`, `call:accepted`, `call:reject`, `call:rejected`, `call:end`, `call:ended`, `call:missed`, `call:busy`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:media-state`, `call:upgrade-request`, `call:upgrade-response`) and real-time chat (`message:new`, `message:deleted`, `conversation:read`, `typing:start`, `typing:stop`, `presence:update`).
 
+### Call signaling contract and environment
+
+The current contract event names are `initiate-call`, `incoming-call`, `call-ringing`, `accept-call`, `call-accepted`, `reject-call`, `call-rejected`, `call-ended`, `webrtc-offer`, `webrtc-answer`, `ice-candidate`, and `call-failed`. Legacy `call:*` names remain supported for existing clients. SDP and ICE are relayed in memory only; call history is stored in `CallLog` after lifecycle changes.
+
+Required/optional production variables:
+
+- `JWT_SECRET` (existing authentication secret)
+- `CLIENT_ORIGINS` (comma-separated strict web/app origins; `CLIENT_URL` remains supported)
+- `STUN_URLS` (comma-separated STUN URLs; public STUN is used unless disabled)
+- `TURN_URLS`, plus either `TURN_SECRET` (preferred coturn REST/HMAC credentials) or `TURN_USERNAME`/`TURN_CREDENTIAL`
+- `FCM_SEND_URL` and `FCM_ACCESS_TOKEN` (or the legacy-compatible `FCM_SERVER_KEY`) for Android background call data pushes
+- `CALL_RING_TIMEOUT_MS` and `CALL_DISCONNECT_GRACE_MS` (optional timing overrides)
+
+Authenticated Android token registration is `POST /api/calls/device-token` with `{ "token": "<FCM token>" }`. ICE credentials are returned by authenticated `GET /api/calls/ice-servers` as `{ iceServers }`.
+
 ---
 
 ## Deployment (Render + Vercel)

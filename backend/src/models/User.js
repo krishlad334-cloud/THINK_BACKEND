@@ -155,6 +155,11 @@ const userSchema = new mongoose.Schema(
         emailNotifications: true,
       }),
     },
+    fcmTokens: {
+      type: [String],
+      default: [],
+      select: false,
+    },
     savedThoughts: {
       type: [String],
       default: [],

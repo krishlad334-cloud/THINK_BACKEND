@@ -45,12 +45,12 @@ const normalizeOriginEntry = (rawOrigin) => {
  * Parses allowed origins from defaults and environment variables, cached per env signature.
  */
 const parseAllowedOrigins = () => {
-  const envKey = `${process.env.CLIENT_URL || ''}|${process.env.RENDER_EXTERNAL_URL || ''}`;
+  const envKey = `${process.env.CLIENT_URL || ''}|${process.env.CLIENT_ORIGINS || ''}|${process.env.RENDER_EXTERNAL_URL || ''}`;
   if (cachedAllowedOrigins && cachedEnvKey === envKey) {
     return cachedAllowedOrigins;
   }
 
-  const configured = String(process.env.CLIENT_URL || '')
+  const configured = String(`${process.env.CLIENT_URL || ''},${process.env.CLIENT_ORIGINS || ''}`)
     .split(',')
     .map(normalizeOriginEntry)
     .filter((entry) => entry && entry !== '*');

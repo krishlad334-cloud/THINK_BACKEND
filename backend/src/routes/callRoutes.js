@@ -10,6 +10,7 @@ const {
   acceptCall,
   rejectCall,
   endCall,
+  registerDeviceToken,
 } = require('../controllers/callController');
 const { protect } = require('../middleware/auth');
 const {
@@ -29,6 +30,7 @@ router.get('/', getCalls);
 router.get('/ice-servers', getIceServers);
 router.get('/active', getActiveCall);
 router.get('/presence/:userId', idParamRule('userId'), getPresence);
+router.post('/device-token', registerDeviceToken);
 router.get('/:id', callIdParamRules, getCallById);
 
 router.post('/', startCallRules, startCall);
