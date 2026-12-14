@@ -13,6 +13,7 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const jobRoutes = require('./routes/jobRoutes');
 const callRoutes = require('./routes/callRoutes');
+const userRoutes = require('./routes/userRoutes');
 const { getUploadById } = require('./controllers/uploadController');
 const { corsOptions } = require('./config/cors');
 const { requireDatabaseReady } = require('./middleware/dbReady');
@@ -85,6 +86,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/jobs', jobRoutes);
 app.use('/api/calls', callRoutes);
+app.use('/api/users', userRoutes);
 app.use('/api', notFoundHandler);
 
 // Direct asset URLs like /uploads/<id> in addition to /api/uploads/<id>

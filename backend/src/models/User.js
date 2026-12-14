@@ -54,6 +54,24 @@ const preferencesSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const pushTokenSchema = new mongoose.Schema(
+  {
+    token: { type: String, required: true, trim: true, maxlength: 4096 },
+    platform: {
+      type: String,
+      enum: ['ios', 'android', 'web', 'expo', 'unknown'],
+      default: 'unknown',
+    },
+    provider: {
+      type: String,
+      enum: ['expo', 'fcm', 'unknown'],
+      default: 'unknown',
+    },
+    updatedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: {
@@ -160,6 +178,11 @@ const userSchema = new mongoose.Schema(
       default: [],
       select: false,
     },
+    pushTokens: {
+      type: [pushTokenSchema],
+      default: [],
+      select: false,
+    },
     savedThoughts: {
       type: [String],
       default: [],
@@ -222,6 +245,8 @@ userSchema.methods.comparePassword = async function comparePassword(candidatePas
 userSchema.set('toJSON', {
   transform: (_doc, ret) => {
     delete ret.password;
+    delete ret.fcmTokens;
+    delete ret.pushTokens;
     delete ret.resetPasswordOtpHash;
     delete ret.resetPasswordOtpExpiresAt;
     delete ret.resetPasswordOtpAttempts;

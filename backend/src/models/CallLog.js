@@ -145,21 +145,31 @@ const callLogSchema = new mongoose.Schema(
         if (!ret.callId && ret._id) {
           ret.callId = String(ret._id);
         }
-        if (!ret.callerId && ret.caller) {
-          ret.callerId = String(ret.caller._id || ret.caller);
+        if (!ret.callerId) {
+          ret.callerId = ret.caller ? String(ret.caller._id || ret.caller) : null;
         }
-        if (!ret.calleeId && ret.callee) {
-          ret.calleeId = String(ret.callee._id || ret.callee);
+        if (!ret.calleeId) {
+          ret.calleeId = ret.callee ? String(ret.callee._id || ret.callee) : null;
         }
-        if (!ret.conversationId && ret.conversation) {
-          ret.conversationId = String(ret.conversation._id || ret.conversation);
+        if (!ret.conversationId) {
+          ret.conversationId = ret.conversation
+            ? String(ret.conversation._id || ret.conversation)
+            : null;
         }
         if (!ret.thoughtId) {
           if (ret.thought) {
             ret.thoughtId = String(ret.thought._id || ret.thought);
           } else if (ret.thoughtIdRaw) {
             ret.thoughtId = String(ret.thoughtIdRaw);
+          } else {
+            ret.thoughtId = null;
           }
+        }
+        if (ret.durationSeconds === undefined || ret.durationSeconds === null) {
+          ret.durationSeconds = 0;
+        }
+        if (!ret.createdAt && ret.startedAt) {
+          ret.createdAt = ret.startedAt;
         }
         delete ret.__v;
         return ret;

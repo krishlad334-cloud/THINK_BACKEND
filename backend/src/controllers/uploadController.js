@@ -1,8 +1,38 @@
+const path = require('path');
 const Upload = require('../models/Upload');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const AUDIO_EXTENSION_MIME_MAP = {
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.webm': 'audio/webm',
+  '.wav': 'audio/wav',
+  '.aac': 'audio/aac',
+};
+const IMAGE_EXTENSION_MIME_MAP = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+};
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/aac',
+  'audio/opus',
+]);
 const UNSAFE_INLINE_MIME_TYPES = new Set([
   'text/html',
   'image/svg+xml',
@@ -31,9 +61,21 @@ const createUpload = async (req, res, next) => {
 
     const dataUrlMatch = rawData.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,(.*)$/is);
     const inferredMime = dataUrlMatch ? dataUrlMatch[1].trim() : '';
-    const mimeType = String(req.body.mimeType || inferredMime || 'application/octet-stream')
+    const ext = path.extname(rawName).toLowerCase();
+    const typeHint = String(req.body.type || '').trim().toLowerCase();
+    const explicitMime = String(req.body.mimeType || inferredMime || '')
+      .split(';')[0]
       .trim()
-      .slice(0, 120);
+      .toLowerCase();
+    const extensionMime =
+      AUDIO_EXTENSION_MIME_MAP[ext] ||
+      IMAGE_EXTENSION_MIME_MAP[ext] ||
+      (ext === '.pdf' ? 'application/pdf' : ext === '.txt' ? 'text/plain' : '');
+    const mimeType = (
+      explicitMime && explicitMime !== 'application/octet-stream'
+        ? explicitMime
+        : extensionMime || explicitMime || 'application/octet-stream'
+    ).slice(0, 120);
 
     const base64MarkerIndex = rawData.indexOf(';base64,');
     const base64Body = dataUrlMatch
@@ -56,11 +98,15 @@ const createUpload = async (req, res, next) => {
     }
 
     const normalizedMime = mimeType.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+    const isAudioMime = normalizedMime.startsWith('audio/') || ALLOWED_AUDIO_MIMES.has(normalizedMime);
+    const isAudioExt = Boolean(AUDIO_EXTENSION_MIME_MAP[ext]);
     const type = normalizedMime.startsWith('image/')
       ? 'image'
       : normalizedMime.startsWith('video/')
         ? 'video'
-        : 'document';
+        : isAudioMime || (isAudioExt && (typeHint === 'audio' || normalizedMime === 'application/octet-stream'))
+          ? 'audio'
+          : 'document';
 
     const doc = await Upload.create({
       owner: req.user._id,
@@ -72,15 +118,18 @@ const createUpload = async (req, res, next) => {
       data: buffer,
     });
 
+    const uploadPayload = {
+      id: String(doc._id),
+      name: doc.name,
+      mimeType: doc.mimeType,
+      size: doc.sizeLabel,
+      type: doc.type,
+      url: `/uploads/${doc._id}`,
+    };
+
     return sendResponse(res, 201, 'File uploaded to database.', {
-      upload: {
-        id: String(doc._id),
-        name: doc.name,
-        mimeType: doc.mimeType,
-        size: doc.sizeLabel,
-        type: doc.type,
-        url: `/uploads/${doc._id}`,
-      },
+      ...uploadPayload,
+      upload: uploadPayload,
     });
   } catch (err) {
     return next(err);

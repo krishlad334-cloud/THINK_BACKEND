@@ -5,6 +5,7 @@ const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { AppError } = require('../middleware/errorHandler');
 const { getCallTimingConfig } = require('../config/webrtc');
+const { dispatchPushNotification } = require('./pushService');
 const {
   callRoom,
   emitToCall,
@@ -160,18 +161,28 @@ const emitContractEvent = (userId, eventName, payload, options = {}) => {
   if (aliases[eventName]) emitToUser(userId, aliases[eventName], payload, options);
 };
 
-const sendBackgroundCallPush = async ({ user, callId, caller, callType }) => {
-  const endpoint = String(process.env.FCM_SEND_URL || '').trim();
-  const accessToken = String(process.env.FCM_ACCESS_TOKEN || process.env.FCM_SERVER_KEY || '').trim();
-  if (!endpoint || !accessToken || !Array.isArray(user?.fcmTokens) || user.fcmTokens.length === 0) return;
-  await fetch(endpoint, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      registration_ids: user.fcmTokens,
-      priority: 'high',
-      data: { callId: String(callId), callerName: caller.name || '', callerAvatar: caller.avatar || '', callType },
-    }),
+const sendBackgroundCallPush = ({ user, callId, conversationId = null, thoughtId = null, caller, callType }) => {
+  const targetId = extractIdString(user?._id || user);
+  if (!targetId) return;
+  const label = callType === 'audio' ? 'Audio' : 'Video';
+  void dispatchPushNotification({
+    userId: targetId,
+    user: typeof user === 'object' ? user : null,
+    title: `Incoming ${label} Call`,
+    body: `${caller?.name || 'Someone'} is calling you`,
+    priority: 'high',
+    channelId: 'calls',
+    onlyWhenOffline: true,
+    data: {
+      type: 'incoming_call',
+      callId: String(callId),
+      conversationId: conversationId ? String(conversationId) : null,
+      thoughtId: thoughtId ? String(thoughtId) : null,
+      callType,
+      callerId: extractIdString(caller?._id),
+      callerName: caller?.name || '',
+      callerAvatar: caller?.avatar || '',
+    },
   }).catch(() => {});
 };
 
@@ -474,6 +485,9 @@ const initiateCallSession = async ({
   offer = null,
   signalingMode = true,
   legacyActiveLog = false,
+  legacyStatus = 'active',
+  legacyDurationSeconds = 0,
+  legacyReason = '',
 }) => {
   const normalizedType = callType === 'audio' ? 'audio' : 'video';
   const context = await resolveConversationAndCallee({
@@ -482,6 +496,13 @@ const initiateCallSession = async ({
     thoughtId,
     calleeId,
   });
+
+  const normalizedLegacyStatus = TERMINAL_CALL_STATUSES.has(legacyStatus)
+    ? legacyStatus
+    : 'active';
+  const normalizedLegacyDuration = Number.isFinite(Number(legacyDurationSeconds))
+    ? Math.max(0, Number(legacyDurationSeconds))
+    : 0;
 
   // Preserve pure call-history log behavior for legacy callers without a peer/conversation
   if (!context.calleeUser) {
@@ -492,9 +513,11 @@ const initiateCallSession = async ({
       );
     }
 
+    const now = new Date();
     const legacyCall = await CallLog.create({
       caller: callerUser._id,
       participants: [callerUser._id],
+      conversation: context.conversation?._id || null,
       thought: context.thoughtId,
       thoughtIdRaw: context.thoughtIdRaw,
       callerName: callerUser.name || '',
@@ -502,20 +525,26 @@ const initiateCallSession = async ({
       participantName: String(participantName || '').trim(),
       participantAvatar: String(participantAvatar || '').trim().slice(0, 1000000),
       callType: normalizedType,
-      status: 'active',
-      startedAt: new Date(),
-      acceptedAt: new Date(),
+      status: normalizedLegacyStatus,
+      startedAt: now,
+      acceptedAt: normalizedLegacyStatus === 'active' ? now : null,
+      endedAt: TERMINAL_CALL_STATUSES.has(normalizedLegacyStatus) ? now : null,
+      endReason: String(legacyReason || '').trim().slice(0, 80),
+      durationSeconds: normalizedLegacyDuration,
     });
 
     return {
       busy: false,
       calleeOnline: false,
+      delivered: false,
+      unavailable: false,
       ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
       call: legacyCall,
     };
   }
 
   if (legacyActiveLog) {
+    const now = new Date();
     const activeLog = await CallLog.create({
       caller: callerUser._id,
       callee: context.calleeUser._id,
@@ -532,14 +561,19 @@ const initiateCallSession = async ({
         .trim()
         .slice(0, 1000000),
       callType: normalizedType,
-      status: 'active',
-      startedAt: new Date(),
-      acceptedAt: new Date(),
+      status: normalizedLegacyStatus,
+      startedAt: now,
+      acceptedAt: normalizedLegacyStatus === 'active' ? now : null,
+      endedAt: TERMINAL_CALL_STATUSES.has(normalizedLegacyStatus) ? now : null,
+      endReason: String(legacyReason || '').trim().slice(0, 80),
+      durationSeconds: normalizedLegacyDuration,
     });
 
     return {
       busy: false,
       calleeOnline: isUserOnline(context.calleeUser._id),
+      delivered: false,
+      unavailable: false,
       ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
       call: activeLog,
     };
@@ -682,21 +716,52 @@ const initiateCallSession = async ({
 
   emitContractEvent(context.calleeUser._id, 'call:incoming', incomingPayload);
   if (!calleeOnline) {
-    const pushUser = await User.findById(context.calleeUser._id).select('+fcmTokens').catch(() => null);
-    await sendBackgroundCallPush({ user: pushUser, callId: call._id, caller: callerUser, callType: normalizedType });
+    sendBackgroundCallPush({
+      user: context.calleeUser,
+      callId: call._id,
+      conversationId: incomingPayload.conversationId,
+      thoughtId: incomingPayload.thoughtId,
+      caller: callerUser,
+      callType: normalizedType,
+    });
+    emitToUser(callerUser._id, 'call:unavailable', {
+      callId: String(call._id),
+      callerId: String(callerUser._id),
+      calleeId: String(context.calleeUser._id),
+      conversationId: incomingPayload.conversationId,
+      thoughtId: incomingPayload.thoughtId,
+      callType: normalizedType,
+      calleeOnline: false,
+      delivered: false,
+      reason: 'callee_offline',
+      message: 'Recipient is currently offline; background push notification dispatched.',
+    });
   }
 
   if (calleeOnline) {
     emitContractEvent(callerUser._id, 'call:ringing', {
       callId: String(call._id),
+      callerId: String(callerUser._id),
+      calleeId: String(context.calleeUser._id),
+      conversationId: incomingPayload.conversationId,
+      thoughtId: incomingPayload.thoughtId,
+      callType: normalizedType,
       call: call.toJSON(),
       calleeOnline: true,
+      delivered: true,
     });
   }
 
   return {
     busy: false,
     calleeOnline,
+    delivered: calleeOnline,
+    unavailable: !calleeOnline,
+    callerId: String(callerUser._id),
+    calleeId: String(context.calleeUser._id),
+    conversationId: incomingPayload.conversationId,
+    thoughtId: incomingPayload.thoughtId,
+    callType: normalizedType,
     ringTimeoutMs,
     call,
   };
@@ -982,12 +1047,30 @@ const updateCallMediaState = async ({
   if (peerId) {
     emitToUser(peerId, 'call:media-state', {
       callId: String(call._id),
+      callerId: extractIdString(call.caller || call.callerId) || null,
+      calleeId: extractIdString(call.callee || call.calleeId) || null,
+      conversationId: call.conversation ? extractIdString(call.conversation) : null,
+      thoughtId: call.thought ? extractIdString(call.thought) : call.thoughtIdRaw || null,
+      callType: call.callType || 'video',
       userId: String(userId),
       ...nextState,
     });
   }
 
   return { callId: String(call._id), call, mediaState: nextState };
+};
+
+const SIGNAL_EVENT_BY_TYPE = {
+  offer: 'call:offer',
+  renegotiate: 'call:offer',
+  answer: 'call:answer',
+  candidate: 'call:ice-candidate',
+};
+
+const SIGNAL_TYPE_BY_EVENT = {
+  'call:offer': 'offer',
+  'call:answer': 'answer',
+  'call:ice-candidate': 'candidate',
 };
 
 const relayWebRTCSignal = async ({
@@ -1015,8 +1098,11 @@ const relayWebRTCSignal = async ({
     });
   }
 
-  if (eventName === 'call:offer' && payload.iceRestart) {
-    await CallLog.updateOne({ _id: call._id }, { $inc: { iceRestartCount: 1 } }).catch(() => {});
+  if (
+    (eventName === 'call:offer' || eventName === 'call:signal') &&
+    (payload.iceRestart || payload.type === 'renegotiate')
+  ) {
+    void CallLog.updateOne({ _id: call._id }, { $inc: { iceRestartCount: 1 } }).catch(() => {});
   }
 
   if (eventName === 'call:upgrade-response' && payload.accepted === true) {
@@ -1027,17 +1113,75 @@ const relayWebRTCSignal = async ({
     }
   }
 
+  const callerId = extractIdString(call.caller || call.callerId) || null;
+  const calleeId = extractIdString(call.callee || call.calleeId) || null;
+  const conversationId = call.conversation ? extractIdString(call.conversation) : null;
+  const thoughtId = call.thought ? extractIdString(call.thought) : call.thoughtIdRaw || null;
+  const callType = call.callType || 'video';
   const peerId = getPeerUserId(call, fromUser._id);
+  const peerOnline = peerId ? isUserOnline(peerId) : false;
+
   if (peerId) {
-    emitContractEvent(peerId, eventName, {
+    const signalEnvelope = {
       ...payload,
       callId: String(call._id),
+      callerId,
+      calleeId,
+      conversationId,
+      thoughtId,
+      callType,
       fromUserId: extractIdString(fromUser._id),
       fromName: fromUser.name || '',
-    });
+    };
+
+    emitContractEvent(peerId, eventName, signalEnvelope);
+
+    if (eventName === 'call:signal') {
+      const bridgedEvent = SIGNAL_EVENT_BY_TYPE[payload.type];
+      if (bridgedEvent) {
+        emitContractEvent(peerId, bridgedEvent, signalEnvelope);
+      }
+    } else if (SIGNAL_TYPE_BY_EVENT[eventName]) {
+      const bridgedType =
+        eventName === 'call:offer' && payload.isRenegotiation
+          ? 'renegotiate'
+          : SIGNAL_TYPE_BY_EVENT[eventName];
+      emitToUser(peerId, 'call:signal', {
+        ...signalEnvelope,
+        type: bridgedType,
+      });
+    }
+
+    if (
+      !peerOnline &&
+      ['call:signal', 'call:offer', 'call:answer'].includes(eventName)
+    ) {
+      emitToUser(fromUser._id, 'call:unavailable', {
+        callId: String(call._id),
+        callerId,
+        calleeId,
+        conversationId,
+        thoughtId,
+        callType,
+        peerId: String(peerId),
+        delivered: false,
+        reason: 'peer_offline',
+      });
+    }
   }
 
-  return { callId: String(call._id), call, peerId: peerId ? String(peerId) : null };
+  return {
+    callId: String(call._id),
+    callerId,
+    calleeId,
+    conversationId,
+    thoughtId,
+    callType,
+    call,
+    peerId: peerId ? String(peerId) : null,
+    delivered: peerOnline,
+    unavailable: !peerOnline,
+  };
 };
 
 const getActiveCallForUser = async (userId) => {

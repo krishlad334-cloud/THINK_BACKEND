@@ -1,11 +1,13 @@
 const CallLog = require('../models/CallLog');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
+const { isExpoToken } = require('../services/pushService');
 const { getWebRTCConfig, getCallTimingConfig } = require('../config/webrtc');
 const { isUserOnline } = require('../realtime/ioRegistry');
 const User = require('../models/User');
 const {
   OBJECT_ID_HEX_REGEX,
+  TERMINAL_CALL_STATUSES,
   isCallParticipant,
   initiateCallSession,
   acceptCallSession,
@@ -13,6 +15,33 @@ const {
   endCallSession,
   getActiveCallForUser,
 } = require('../services/callService');
+
+const serializeCallForHistory = (call) => {
+  const plain = typeof call?.toJSON === 'function' ? call.toJSON() : { ...call };
+  const callerId =
+    plain.callerId || (plain.caller ? String(plain.caller._id || plain.caller) : null);
+  const calleeId =
+    plain.calleeId || (plain.callee ? String(plain.callee._id || plain.callee) : null);
+  const conversationId =
+    plain.conversationId ||
+    (plain.conversation ? String(plain.conversation._id || plain.conversation) : null);
+  const thoughtId =
+    plain.thoughtId ||
+    (plain.thought ? String(plain.thought._id || plain.thought) : plain.thoughtIdRaw || null);
+
+  return {
+    ...plain,
+    callId: plain.callId || (plain._id ? String(plain._id) : null),
+    callerId,
+    calleeId,
+    conversationId,
+    thoughtId,
+    callType: plain.callType || 'video',
+    status: plain.status || 'ended',
+    durationSeconds: plain.durationSeconds ?? 0,
+    createdAt: plain.createdAt || plain.startedAt || null,
+  };
+};
 
 const getCalls = async (req, res, next) => {
   try {
@@ -27,8 +56,13 @@ const getCalls = async (req, res, next) => {
     if (req.query.conversationId && OBJECT_ID_HEX_REGEX.test(String(req.query.conversationId))) {
       filter.conversation = String(req.query.conversationId);
     }
-    if (req.query.thoughtId && OBJECT_ID_HEX_REGEX.test(String(req.query.thoughtId))) {
-      filter.thought = String(req.query.thoughtId);
+    if (req.query.thoughtId) {
+      const rawThoughtId = String(req.query.thoughtId).trim();
+      if (OBJECT_ID_HEX_REGEX.test(rawThoughtId)) {
+        filter.thought = rawThoughtId;
+      } else if (rawThoughtId) {
+        filter.thoughtIdRaw = rawThoughtId;
+      }
     }
 
     const rawPage = Number(req.query.page);
@@ -44,7 +78,7 @@ const getCalls = async (req, res, next) => {
     ]);
 
     return sendResponse(res, 200, 'Call logs fetched successfully.', {
-      calls,
+      calls: calls.map(serializeCallForHistory),
       pagination: {
         total,
         page,
@@ -62,17 +96,28 @@ const buildNormalizedCallFields = (call) => {
   const serialized = typeof call.toJSON === 'function' ? call.toJSON() : call;
   const callerId = serialized.callerId || (serialized.caller ? String(serialized.caller._id || serialized.caller) : null);
   const calleeId = serialized.calleeId || (serialized.callee ? String(serialized.callee._id || serialized.callee) : null);
+  const conversationId =
+    serialized.conversationId ||
+    (serialized.conversation ? String(serialized.conversation._id || serialized.conversation) : null);
+  const thoughtId =
+    serialized.thoughtId ||
+    (serialized.thought
+      ? String(serialized.thought._id || serialized.thought)
+      : serialized.thoughtIdRaw || null);
   return {
     callId: serialized.callId || (serialized._id ? String(serialized._id) : null),
     caller: serialized.caller || null,
     callee: serialized.callee || null,
     callerId,
     calleeId,
+    conversationId,
+    thoughtId,
     callType: serialized.callType || 'video',
     status: serialized.status || 'active',
     startedAt: serialized.startedAt || null,
     acceptedAt: serialized.acceptedAt || null,
     endedAt: serialized.endedAt || null,
+    createdAt: serialized.createdAt || serialized.startedAt || null,
     durationSeconds: serialized.durationSeconds ?? 0,
     ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
   };
@@ -122,7 +167,24 @@ const registerDeviceToken = async (req, res, next) => {
     if (!token || token.length > 4096) {
       return next(new AppError('A valid FCM device token is required.', 400));
     }
-    await User.findByIdAndUpdate(req.user._id, { $addToSet: { fcmTokens: token } });
+    const provider = isExpoToken(token) ? 'expo' : 'fcm';
+    const platform = String(req.body?.platform || 'unknown').trim().toLowerCase();
+    const safePlatform = ['ios', 'android', 'web', 'expo', 'unknown'].includes(platform)
+      ? platform
+      : 'unknown';
+
+    await User.updateOne({ _id: req.user._id }, { $pull: { pushTokens: { token } } }).catch(
+      () => {}
+    );
+    await User.findByIdAndUpdate(req.user._id, {
+      ...(provider !== 'expo' ? { $addToSet: { fcmTokens: token } } : {}),
+      $push: {
+        pushTokens: {
+          $each: [{ token, platform: safePlatform, provider, updatedAt: new Date() }],
+          $slice: -20,
+        },
+      },
+    });
     return sendResponse(res, 200, 'Device token registered.', { registered: true });
   } catch (err) {
     return next(err);
@@ -188,7 +250,9 @@ const initiateCall = async (req, res, next) => {
 const startCall = async (req, res, next) => {
   try {
     const hasExplicitTarget = Boolean(req.body.conversationId || req.body.calleeId);
-    const forceLegacyLog = req.body.status === 'active' || req.body.signaling === false;
+    const isTerminalStatus = TERMINAL_CALL_STATUSES.has(req.body.status);
+    const forceLegacyLog =
+      isTerminalStatus || req.body.status === 'active' || req.body.signaling === false;
     const signalingMode = !forceLegacyLog && (hasExplicitTarget || req.body.signaling === true);
 
     const result = await initiateCallSession({
@@ -202,6 +266,9 @@ const startCall = async (req, res, next) => {
       offer: req.body.offer || null,
       signalingMode,
       legacyActiveLog: forceLegacyLog,
+      legacyStatus: req.body.status || 'active',
+      legacyDurationSeconds: req.body.durationSeconds ?? 0,
+      legacyReason: req.body.reason || '',
     });
 
     if (result.busy) {

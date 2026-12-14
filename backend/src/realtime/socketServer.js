@@ -73,9 +73,17 @@ const withSocketHandler = (socket, eventName, handler) => async (payload = {}, a
     const ackPayload = { success: true, data: data ?? null };
     if (data && typeof data === 'object') {
       if (data.callId !== undefined) ackPayload.callId = data.callId;
+      if (data.callerId !== undefined) ackPayload.callerId = data.callerId;
+      if (data.calleeId !== undefined) ackPayload.calleeId = data.calleeId;
+      if (data.conversationId !== undefined) ackPayload.conversationId = data.conversationId;
+      if (data.thoughtId !== undefined) ackPayload.thoughtId = data.thoughtId;
+      if (data.callType !== undefined) ackPayload.callType = data.callType;
       if (data.call !== undefined) ackPayload.call = data.call;
       if (data.busy !== undefined) ackPayload.busy = data.busy;
       if (data.code !== undefined) ackPayload.code = data.code;
+      if (data.delivered !== undefined) ackPayload.delivered = data.delivered;
+      if (data.unavailable !== undefined) ackPayload.unavailable = data.unavailable;
+      if (data.calleeOnline !== undefined) ackPayload.calleeOnline = data.calleeOnline;
       if (data.ringTimeoutMs !== undefined) ackPayload.ringTimeoutMs = data.ringTimeoutMs;
       if (data.durationSeconds !== undefined) ackPayload.durationSeconds = data.durationSeconds;
       if (data.reason !== undefined) ackPayload.reason = data.reason;
@@ -284,13 +292,27 @@ const initSocketServer = (httpServer) => {
         const serialized = typeof call.toJSON === 'function' ? call.toJSON() : call;
         const ringPayload = {
           callId: String(call._id),
+          callerId: call.caller ? String(call.caller) : null,
+          calleeId: call.callee ? String(call.callee) : null,
+          conversationId: call.conversation ? String(call.conversation) : null,
+          thoughtId: call.thought ? String(call.thought) : call.thoughtIdRaw || null,
+          callType: call.callType || 'video',
           call: serialized,
           calleeOnline: true,
+          delivered: true,
           acknowledged: true,
         };
         emitToUser(call.caller, 'call:ringing', ringPayload);
         emitToUser(call.caller, 'call-ringing', ringPayload);
-        return { acknowledged: true, callId: String(call._id) };
+        return {
+          acknowledged: true,
+          callId: String(call._id),
+          callerId: ringPayload.callerId,
+          calleeId: ringPayload.calleeId,
+          conversationId: ringPayload.conversationId,
+          thoughtId: ringPayload.thoughtId,
+          callType: ringPayload.callType,
+        };
       })
     );
 
@@ -302,22 +324,32 @@ const initSocketServer = (httpServer) => {
           user,
           socketId: socket.id,
         });
+        const acceptedCall = result.call;
+        const connectedPayload = {
+          callId: String(acceptedCall?._id || payload.callId),
+          callerId: acceptedCall?.caller ? String(acceptedCall.caller) : null,
+          calleeId: acceptedCall?.callee ? String(acceptedCall.callee) : null,
+          conversationId: acceptedCall?.conversation ? String(acceptedCall.conversation) : null,
+          thoughtId: acceptedCall?.thought
+            ? String(acceptedCall.thought)
+            : acceptedCall?.thoughtIdRaw || null,
+          call: acceptedCall,
+          callType: acceptedCall?.callType || null,
+          status: 'active',
+        };
         // The accepting device already knows it accepted; give it a distinct
         // event so it can enter the active-call screen without consuming the
         // caller-only call-accepted transition.
-        socket.emit('call:connected', {
-          callId: String(result.call?._id || payload.callId),
-          call: result.call,
-          callType: result.call?.callType || null,
-          status: 'active',
-        });
-        socket.emit('call-connected', {
-          callId: String(result.call?._id || payload.callId),
-          call: result.call,
-          callType: result.call?.callType || null,
-          status: 'active',
-        });
-        return result;
+        socket.emit('call:connected', connectedPayload);
+        socket.emit('call-connected', connectedPayload);
+        return {
+          ...result,
+          callerId: connectedPayload.callerId,
+          calleeId: connectedPayload.calleeId,
+          conversationId: connectedPayload.conversationId,
+          thoughtId: connectedPayload.thoughtId,
+          callType: connectedPayload.callType,
+        };
       })
     );
 
@@ -408,8 +440,79 @@ const initSocketServer = (httpServer) => {
       })
     );
 
+    socket.on(
+      'call:signal',
+      withSocketHandler(socket, 'call:signal', (payload) => {
+        const rawType = String(payload?.type || payload?.signalType || '')
+          .trim()
+          .toLowerCase();
+        const inferredType =
+          rawType ||
+          (Object.prototype.hasOwnProperty.call(payload || {}, 'candidate') &&
+          payload.candidate !== undefined
+            ? 'candidate'
+            : payload?.answer || payload?.sdp?.type === 'answer'
+              ? 'answer'
+              : payload?.offer || payload?.sdp?.type === 'offer'
+                ? payload?.isRenegotiation
+                  ? 'renegotiate'
+                  : 'offer'
+                : '');
+
+        if (!['offer', 'answer', 'candidate', 'renegotiate'].includes(inferredType)) {
+          throw new AppError(
+            'Valid signal type (offer, answer, candidate, or renegotiate) is required.',
+            400
+          );
+        }
+
+        const signalPayload = { type: inferredType };
+        if (payload?.sdp !== undefined) signalPayload.sdp = payload.sdp;
+        if (payload?.offer !== undefined) signalPayload.offer = payload.offer;
+        if (payload?.answer !== undefined) signalPayload.answer = payload.answer;
+        if (Object.prototype.hasOwnProperty.call(payload || {}, 'candidate')) {
+          signalPayload.candidate = payload.candidate;
+        }
+        if (payload?.isRenegotiation !== undefined || inferredType === 'renegotiate') {
+          signalPayload.isRenegotiation =
+            inferredType === 'renegotiate' ? true : Boolean(payload.isRenegotiation);
+        }
+        if (payload?.iceRestart !== undefined) {
+          signalPayload.iceRestart = Boolean(payload.iceRestart);
+        }
+        if (payload?.data !== undefined) {
+          signalPayload.data = payload.data;
+        }
+
+        if (
+          inferredType !== 'candidate' &&
+          !signalPayload.sdp &&
+          !signalPayload.offer &&
+          !signalPayload.answer &&
+          !signalPayload.data
+        ) {
+          throw new AppError(`WebRTC ${inferredType} SDP payload is required.`, 400);
+        }
+
+        if (
+          inferredType === 'candidate' &&
+          !Object.prototype.hasOwnProperty.call(signalPayload, 'candidate')
+        ) {
+          throw new AppError('WebRTC ICE candidate is required.', 400);
+        }
+
+        return relayWebRTCSignal({
+          callId: payload.callId,
+          fromUser: user,
+          eventName: 'call:signal',
+          payload: signalPayload,
+        });
+      })
+    );
+
     // Shared call contract aliases. Keep legacy colon events for existing web clients.
     const aliasEvents = {
+      'call:invite': 'call:initiate',
       'initiate-call': 'call:initiate',
       'accept-call': 'call:accept',
       'reject-call': 'call:reject',

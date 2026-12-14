@@ -10,6 +10,7 @@ const {
   emitToUser,
   joinRoomForUserSockets,
 } = require('../realtime/ioRegistry');
+const { dispatchPushNotification } = require('../services/pushService');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
@@ -403,6 +404,21 @@ const acceptThought = async (req, res, next) => {
           }
         })
         .catch((err) => console.warn('[Notification Error]', err.message));
+
+      void dispatchPushNotification({
+        userId: claimedThought.user._id,
+        title: 'OverThink Accepted!',
+        body: `${req.user.name || 'A consultant'} accepted your OverThink and opened a consultation room.`,
+        priority: 'high',
+        channelId: 'default',
+        onlyWhenOffline: true,
+        data: {
+          type: 'thought:accepted',
+          thoughtId: String(claimedThought._id),
+          conversationId: String(conversation._id),
+          consultantId: String(req.user._id),
+        },
+      }).catch(() => {});
     }
 
     await Promise.all([

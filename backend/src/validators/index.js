@@ -7,6 +7,7 @@ const uploadValidators = require('./uploadValidators');
 const jobValidators = require('./jobValidators');
 const callValidators = require('./callValidators');
 const newsletterValidators = require('./newsletterValidators');
+const userValidators = require('./userValidators');
 
 module.exports = {
   ...common,
@@ -18,4 +19,5 @@ module.exports = {
   ...jobValidators,
   ...callValidators,
   ...newsletterValidators,
+  ...userValidators,
 };

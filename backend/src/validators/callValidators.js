@@ -1,5 +1,6 @@
 const { body, param } = require('express-validator');
 const { handleValidation } = require('./common');
+const { CALL_STATUSES } = require('../models/CallLog');
 
 const commonCallBodyRules = [
   body('callType')
@@ -35,7 +36,31 @@ const commonCallBodyRules = [
     .withMessage('participantAvatar exceeds maximum length'),
 ];
 
-const startCallRules = [...commonCallBodyRules, handleValidation];
+const startCallRules = [
+  ...commonCallBodyRules,
+  body('status')
+    .optional({ values: 'null' })
+    .isString()
+    .trim()
+    .toLowerCase()
+    .isIn(CALL_STATUSES)
+    .withMessage('Invalid call status'),
+  body('durationSeconds')
+    .optional({ values: 'null' })
+    .isFloat({ min: 0, max: 86400 })
+    .withMessage('durationSeconds must be a non-negative number'),
+  body('reason')
+    .optional({ values: 'null' })
+    .isString()
+    .trim()
+    .isLength({ max: 80 })
+    .withMessage('reason cannot exceed 80 characters'),
+  body('signaling')
+    .optional({ values: 'null' })
+    .isBoolean()
+    .withMessage('signaling must be a boolean'),
+  handleValidation,
+];
 
 const initiateCallRules = [
   ...commonCallBodyRules,

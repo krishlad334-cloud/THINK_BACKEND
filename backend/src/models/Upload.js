@@ -30,7 +30,7 @@ const uploadSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['image', 'video', 'document'],
+      enum: ['image', 'video', 'audio', 'document'],
       default: 'document',
     },
     data: {

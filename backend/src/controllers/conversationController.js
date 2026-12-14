@@ -8,6 +8,7 @@ const {
   sanitizeForwardedFrom,
 } = require('../utils/sanitize');
 const { emitToConversation, emitToUser } = require('../realtime/ioRegistry');
+const { dispatchPushNotification } = require('../services/pushService');
 
 const execLeanQuery = (query) => (query && typeof query.lean === 'function' ? query.lean() : query);
 
@@ -122,7 +123,7 @@ const findAuthorizedConversation = async (
   return conversation;
 };
 
-const notifyMessageRecipients = (conversation, sender, newMessage) => {
+const notifyMessageRecipients = (conversation, sender, newMessage, savedMsg = null) => {
   const thoughtId = conversation.thought?._id || conversation.thought || null;
   const preview = newMessage.text ? newMessage.text.slice(0, 80) : 'Sent an attachment';
   const targets = [];
@@ -144,6 +145,22 @@ const notifyMessageRecipients = (conversation, sender, newMessage) => {
       thought: thoughtId,
       conversation: conversation._id,
     }).catch((err) => console.warn('[Notification Error]', err.message));
+
+    void dispatchPushNotification({
+      userId: recipient,
+      title: `New Message from ${sender.name || 'Someone'}`,
+      body: preview,
+      priority: 'high',
+      channelId: 'messages',
+      onlyWhenOffline: true,
+      data: {
+        type: 'message:new',
+        conversationId: String(conversation._id),
+        thoughtId: thoughtId ? String(thoughtId) : null,
+        messageId: savedMsg?._id ? String(savedMsg._id) : null,
+        senderId: String(sender._id),
+      },
+    }).catch(() => {});
   });
 };
 
@@ -229,7 +246,7 @@ const sendMessage = async (req, res, next) => {
     const savedMsg = updatedConversation.messages[updatedConversation.messages.length - 1];
     const userId = getUserIdStr(req.user);
 
-    notifyMessageRecipients(updatedConversation, req.user, newMessage);
+    notifyMessageRecipients(updatedConversation, req.user, newMessage, savedMsg);
 
     const broadcastConversation = serializeConversationForBroadcast(updatedConversation);
     const broadcastMessage =

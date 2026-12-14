@@ -14,6 +14,13 @@ const createUploadRules = [
     .trim()
     .isLength({ max: 120 })
     .withMessage('mimeType cannot exceed 120 characters'),
+  body('type')
+    .optional({ values: 'null' })
+    .isString()
+    .trim()
+    .toLowerCase()
+    .isIn(['image', 'video', 'audio', 'document'])
+    .withMessage('type must be image, video, audio, or document'),
   body('dataBase64')
     .notEmpty()
     .withMessage('File content is required')
