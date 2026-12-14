@@ -16,6 +16,7 @@ const {
 } = require('./ioRegistry');
 const {
   OBJECT_ID_HEX_REGEX,
+  ACTIVE_CALL_STATUSES,
   idsEqual,
   clearAllCallTimers,
   initiateCallSession,
@@ -75,6 +76,9 @@ const withSocketHandler = (socket, eventName, handler) => async (payload = {}, a
       if (data.call !== undefined) ackPayload.call = data.call;
       if (data.busy !== undefined) ackPayload.busy = data.busy;
       if (data.code !== undefined) ackPayload.code = data.code;
+      if (data.ringTimeoutMs !== undefined) ackPayload.ringTimeoutMs = data.ringTimeoutMs;
+      if (data.durationSeconds !== undefined) ackPayload.durationSeconds = data.durationSeconds;
+      if (data.reason !== undefined) ackPayload.reason = data.reason;
     }
     safeAck(ack, ackPayload);
   } catch (err) {
@@ -218,20 +222,33 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:initiate',
       withSocketHandler(socket, 'call:initiate', async (payload) => {
-        const result = await initiateCallSession({
-          callerUser: user,
-          conversationId: payload.conversationId,
-          thoughtId: payload.thoughtId,
-          calleeId: payload.calleeId,
-          callType: payload.callType,
-          participantName: payload.participantName,
-          participantAvatar: payload.participantAvatar,
-          offer: payload.offer || null,
-          signalingMode: true,
-        });
+        let result;
+        try {
+          result = await initiateCallSession({
+            callerUser: user,
+            conversationId: payload.conversationId,
+            thoughtId: payload.thoughtId,
+            calleeId: payload.calleeId,
+            callType: payload.callType,
+            participantName: payload.participantName,
+            participantAvatar: payload.participantAvatar,
+            offer: payload.offer || null,
+            signalingMode: true,
+          });
+        } catch (err) {
+          if (err?.data?.busy) {
+            throw new AppError('User is on another call', 409, {
+              code: 'USER_BUSY',
+              busy: true,
+              callId: err.data.callId || err.data.activeCallId || null,
+              call: err.data.call || null,
+            });
+          }
+          throw err;
+        }
 
         if (result.busy) {
-          const busyErr = new AppError('User is currently on another call.', 409, {
+          const busyErr = new AppError('User is on another call', 409, {
             code: 'USER_BUSY',
             busy: true,
             callId: result.call ? String(result.call._id) : null,
@@ -264,12 +281,15 @@ const initSocketServer = (httpServer) => {
         if (!call) {
           return { acknowledged: false };
         }
-        emitToUser(call.caller, 'call:ringing', {
+        const serialized = typeof call.toJSON === 'function' ? call.toJSON() : call;
+        const ringPayload = {
           callId: String(call._id),
-          call: call.toJSON(),
+          call: serialized,
           calleeOnline: true,
           acknowledged: true,
-        });
+        };
+        emitToUser(call.caller, 'call:ringing', ringPayload);
+        emitToUser(call.caller, 'call-ringing', ringPayload);
         return { acknowledged: true, callId: String(call._id) };
       })
     );
@@ -314,14 +334,25 @@ const initSocketServer = (httpServer) => {
 
     socket.on(
       'call:end',
-      withSocketHandler(socket, 'call:end', (payload) =>
-        endCallSession({
-          callId: payload.callId,
+      withSocketHandler(socket, 'call:end', async (payload) => {
+        let targetCallId = payload.callId;
+        if (!targetCallId) {
+          const openCall = await CallLog.findOne({
+            status: { $in: ACTIVE_CALL_STATUSES },
+            $or: [{ caller: user._id }, { callee: user._id }],
+          });
+          if (!openCall) {
+            return { callId: null, alreadyEnded: true };
+          }
+          targetCallId = String(openCall._id);
+        }
+        return endCallSession({
+          callId: targetCallId,
           user,
           durationSeconds: payload.durationSeconds,
           reason: payload.reason,
-        })
-      )
+        });
+      })
     );
 
     socket.on(

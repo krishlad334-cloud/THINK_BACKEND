@@ -60,14 +60,20 @@ const getCalls = async (req, res, next) => {
 const buildNormalizedCallFields = (call) => {
   if (!call) return {};
   const serialized = typeof call.toJSON === 'function' ? call.toJSON() : call;
+  const callerId = serialized.callerId || (serialized.caller ? String(serialized.caller._id || serialized.caller) : null);
+  const calleeId = serialized.calleeId || (serialized.callee ? String(serialized.callee._id || serialized.callee) : null);
   return {
     callId: serialized.callId || (serialized._id ? String(serialized._id) : null),
     caller: serialized.caller || null,
     callee: serialized.callee || null,
+    callerId,
+    calleeId,
     callType: serialized.callType || 'video',
     status: serialized.status || 'active',
     startedAt: serialized.startedAt || null,
     acceptedAt: serialized.acceptedAt || null,
+    endedAt: serialized.endedAt || null,
+    durationSeconds: serialized.durationSeconds ?? 0,
     ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
   };
 };
@@ -89,6 +95,7 @@ const getActiveCall = async (req, res, next) => {
   try {
     const state = await getActiveCallForUser(req.user._id);
     return sendResponse(res, 200, 'Active call state fetched.', {
+      ...(state.activeCall ? buildNormalizedCallFields(state.activeCall) : {}),
       ...state,
       ringTimeoutMs: getCallTimingConfig().ringTimeoutMs,
     });
@@ -226,9 +233,11 @@ const startCall = async (req, res, next) => {
 
 const acceptCall = async (req, res, next) => {
   try {
+    const socketId = String(req.headers?.['x-socket-id'] || req.body?.socketId || '').trim() || null;
     const result = await acceptCallSession({
       callId: req.params.id,
       user: req.user,
+      socketId,
     });
 
     return sendResponse(res, 200, 'Call accepted.', {
@@ -272,6 +281,7 @@ const endCall = async (req, res, next) => {
     return sendResponse(res, 200, 'Call session saved.', {
       ...buildNormalizedCallFields(result.call),
       call: result.call,
+      alreadyEnded: result.alreadyEnded,
     });
   } catch (err) {
     return next(err);

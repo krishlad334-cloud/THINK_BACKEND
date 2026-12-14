@@ -63,6 +63,13 @@ const isTurnServerEntry = (entry) => {
   return urls.some((u) => /^turns?:/i.test(String(u || '').trim()));
 };
 
+const hasValidTurnCredentials = (entry) =>
+  isTurnServerEntry(entry) &&
+  typeof entry?.username === 'string' &&
+  entry.username.trim().length > 0 &&
+  typeof entry?.credential === 'string' &&
+  entry.credential.trim().length > 0;
+
 const hasTlsTurnEntry = (entry) => {
   if (!entry || !entry.urls) return false;
   const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
@@ -203,10 +210,17 @@ const resolveMeteredEndpoint = () => {
       : `${explicitUrl}${separator}apiKey=${encodeURIComponent(apiKey)}`;
   }
 
-  const rawDomain = String(process.env.METERED_TURN_DOMAIN || '').trim();
+  const rawDomain = String(
+    process.env.METERED_DOMAIN || process.env.METERED_TURN_DOMAIN || ''
+  ).trim();
   const appName = String(process.env.METERED_APP_NAME || '').trim();
-  const domain = rawDomain
-    ? rawDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+  const normalizedRawDomain = rawDomain
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  const domain = normalizedRawDomain
+    ? normalizedRawDomain.includes('.')
+      ? normalizedRawDomain
+      : `${normalizedRawDomain}.metered.live`
     : appName
       ? `${appName.replace(/\.metered\.live$/i, '')}.metered.live`
       : '';
@@ -237,7 +251,11 @@ const fetchMeteredTurnServers = async () => {
       throw new Error(`HTTP ${response.status}`);
     }
     const payload = await response.json();
-    const list = Array.isArray(payload) ? payload : [];
+    const list = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.iceServers)
+        ? payload.iceServers
+        : [];
     const cleaned = list.map(sanitizeIceServerEntry).filter(Boolean);
 
     meteredCache = {
@@ -341,10 +359,15 @@ const getWebRTCConfig = async ({ userId = null } = {}) => {
   const { ringTimeoutMs, disconnectGraceMs } = getCallTimingConfig();
   return {
     iceServers,
-    hasTurn: iceServers.some(isTurnServerEntry),
+    hasTurn: iceServers.some(hasValidTurnCredentials),
     ringTimeoutMs,
     disconnectGraceMs,
   };
+};
+
+const clearIceServerCache = () => {
+  meteredCache = { key: '', expiresAt: 0, servers: null };
+  twilioCache = { key: '', expiresAt: 0, servers: null };
 };
 
 module.exports = {
@@ -353,4 +376,5 @@ module.exports = {
   DEFAULT_DISCONNECT_GRACE_MS,
   getCallTimingConfig,
   getWebRTCConfig,
+  clearIceServerCache,
 };

@@ -14,7 +14,7 @@ const Thought = require('../src/models/Thought');
 const CallLog = require('../src/models/CallLog');
 const Notification = require('../src/models/Notification');
 const sessionManager = require('../src/utils/sessionManager');
-const { getWebRTCConfig } = require('../src/config/webrtc');
+const { getWebRTCConfig, clearIceServerCache } = require('../src/config/webrtc');
 const { initiateCallRules, rejectCallRules, endCallRules } = require('../src/validators');
 const callService = require('../src/services/callService');
 const callController = require('../src/controllers/callController');
@@ -103,6 +103,7 @@ const emitWithAck = (socket, eventName, payload) =>
   });
 
 afterEach(() => {
+  clearIceServerCache();
   callService.clearAllCallTimers();
   while (originalMethods.length > 0) {
     const { target, key, original } = originalMethods.pop();
@@ -859,6 +860,300 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       if (socket1) socket1.disconnect();
       if (socket2) socket2.disconnect();
       if (strangerSocket) strangerSocket.disconnect();
+      await closeSocketServer(io);
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('requires valid TURN credentials for hasTurn=true and caches METERED_DOMAIN lookups', async () => {
+    process.env.TURN_URL = 'turn:relay.example.com:3478';
+    delete process.env.TURN_USERNAME;
+    delete process.env.TURN_CREDENTIAL;
+    delete process.env.TURN_SECRET;
+    delete process.env.COTURN_SECRET;
+
+    const missingCredsConfig = await getWebRTCConfig();
+    assert.equal(missingCredsConfig.hasTurn, false);
+
+    delete process.env.TURN_URL;
+    process.env.METERED_DOMAIN = 'overthink-prod.metered.live';
+    process.env.METERED_API_KEY = 'metered_secret_987654';
+
+    let fetchCount = 0;
+    stubMethod(global, 'fetch', async (url) => {
+      fetchCount += 1;
+      assert.match(
+        String(url),
+        /^https:\/\/overthink-prod\.metered\.live\/api\/v1\/turn\/credentials\?apiKey=metered_secret_987654$/
+      );
+      return {
+        ok: true,
+        json: async () => [
+          { urls: 'stun:stun.relay.metered.ca:80' },
+          { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'u', credential: 'p' },
+          { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'u', credential: 'p' },
+        ],
+      };
+    });
+
+    const first = await getWebRTCConfig();
+    const second = await getWebRTCConfig();
+    assert.equal(fetchCount, 1);
+    assert.equal(first.hasTurn, true);
+    assert.equal(second.hasTurn, true);
+    assert.equal(first.ringTimeoutMs, 45000);
+    assert.equal(JSON.stringify(first).includes('metered_secret_987654'), false);
+  });
+
+  it('handles busy guard, room-independent signaling, page_unload cleanup, and REST fallback consistency', async () => {
+    process.env.JWT_SECRET = 'test_comprehensive_call_contract_1234567890';
+    stubMethod(mongoose.connection, 'readyState', 1);
+
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const call1Id = new mongoose.Types.ObjectId();
+    const call2Id = new mongoose.Types.ObjectId();
+
+    const clientSid = 'd'.repeat(48);
+    const consultantSid = 'e'.repeat(48);
+    const secret = 'contract-test-secret-1234567890';
+
+    const clientToken = jwt.sign({ id: String(clientId), role: 'user', sid: clientSid }, process.env.JWT_SECRET);
+    const consultantToken = jwt.sign(
+      { id: String(consultantId), role: 'consultant', sid: consultantSid },
+      process.env.JWT_SECRET
+    );
+
+    const calls = [];
+    let nextCallCounter = 0;
+
+    stubMethod(AuthSession, 'findOne', async ({ sid }) => ({
+      _id: new mongoose.Types.ObjectId(),
+      sid,
+      user: sid === clientSid ? clientId : consultantId,
+      tabBound: true,
+      tabSecretHash: sessionManager.hashTabSecret(secret),
+      isActive: true,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+      lastActivityAt: new Date(),
+    }));
+    stubMethod(User, 'findById', (id) => {
+      const resolveUser = async () => {
+        if (String(id) === String(clientId)) return { _id: clientId, name: 'Client A', role: 'user', avatar: '' };
+        if (String(id) === String(consultantId)) {
+          return { _id: consultantId, name: 'Consultant B', role: 'consultant', avatar: '' };
+        }
+        return null;
+      };
+      const p = resolveUser();
+      p.select = async () => resolveUser();
+      return p;
+    });
+    // Explicitly NO conversation rooms joined on connect
+    stubMethod(Conversation, 'find', () => ({
+      select: () => ({ lean: async () => [] }),
+    }));
+    stubMethod(CallLog, 'updateMany', async () => ({ modifiedCount: 0 }));
+    stubMethod(CallLog, 'find', () => ({
+      sort: async () => calls.filter((c) => ['ringing', 'active'].includes(c.status)),
+    }));
+    stubMethod(CallLog, 'findOne', (query) => {
+      const resolveMatch = async () => {
+        if (query?.status?.$in) {
+          const statuses = query.status.$in;
+          const targetId = String(query.$or?.[0]?.caller || '');
+          return (
+            calls.find(
+              (c) =>
+                statuses.includes(c.status) &&
+                (String(c.caller) === targetId || String(c.callee) === targetId)
+            ) || null
+          );
+        }
+        if (query?._id) {
+          return calls.find((c) => String(c._id) === String(query._id)) || null;
+        }
+        return null;
+      };
+      const promise = resolveMatch();
+      promise.sort = () => resolveMatch();
+      return promise;
+    });
+    stubMethod(CallLog, 'findById', async (id) => calls.find((c) => String(c._id) === String(id)) || null);
+    stubMethod(CallLog, 'create', async (payload) => {
+      nextCallCounter += 1;
+      const doc = wrapDoc({
+        _id: nextCallCounter === 1 ? call1Id : call2Id,
+        ...payload,
+        callId: String(nextCallCounter === 1 ? call1Id : call2Id),
+      });
+      calls.push(doc);
+      return doc;
+    });
+    stubMethod(CallLog, 'findOneAndUpdate', async (filter, update) => {
+      const match = calls.find(
+        (c) =>
+          String(c._id) === String(filter._id) &&
+          c.status === filter.status &&
+          (!filter.callee || String(c.callee) === String(filter.callee))
+      );
+      if (!match) return null;
+      Object.assign(match, update.$set);
+      return match;
+    });
+
+    const server = http.createServer(app);
+    const io = initSocketServer(server);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let clientSocket;
+    let consultantSocket;
+    try {
+      clientSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: clientToken, sid: clientSid, tabSecret: secret },
+        reconnection: false,
+      });
+      consultantSocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: consultantToken, sid: consultantSid, tabSecret: secret },
+        reconnection: false,
+      });
+      await Promise.all([
+        waitForSocketEvent(clientSocket, 'connect'),
+        waitForSocketEvent(consultantSocket, 'connect'),
+      ]);
+
+      // 1. Initiate by calleeId (no conversationId/room required)
+      const incomingP = waitForSocketEvent(consultantSocket, 'call:incoming');
+      const initAck = await emitWithAck(clientSocket, 'call:initiate', {
+        calleeId: String(consultantId),
+        callType: 'video',
+      });
+      assert.equal(initAck.success, true);
+      assert.equal(initAck.callId, String(call1Id));
+      assert.equal(initAck.ringTimeoutMs, 45000);
+      const incoming = await incomingP;
+      assert.equal(incoming.callId, String(call1Id));
+
+      // 2. call:ring-ack -> call:ringing to caller
+      const ringAckNotifyP = waitForSocketEvent(clientSocket, 'call:ringing');
+      const ringAckRes = await emitWithAck(consultantSocket, 'call:ring-ack', {
+        callId: String(call1Id),
+      });
+      assert.equal(ringAckRes.success, true);
+      const ringNotify = await ringAckNotifyP;
+      assert.equal(ringNotify.callId, String(call1Id));
+
+      // 3. Busy guard while call1 is ringing -> acks USER_BUSY
+      const busyEventP = waitForSocketEvent(clientSocket, 'call:busy');
+      const busyAck = await emitWithAck(clientSocket, 'call:initiate', {
+        calleeId: String(consultantId),
+        callType: 'audio',
+      });
+      assert.equal(busyAck.success, false);
+      assert.equal(busyAck.busy, true);
+      assert.equal(busyAck.code, 'USER_BUSY');
+      await busyEventP;
+
+      // 4. Accept returns callId in ack
+      const acceptedP = waitForSocketEvent(clientSocket, 'call:accepted');
+      const acceptAck = await emitWithAck(consultantSocket, 'call:accept', { callId: String(call1Id) });
+      assert.equal(acceptAck.success, true);
+      assert.equal(acceptAck.callId, String(call1Id));
+      assert.ok(acceptAck.call);
+      const acceptedEvt = await acceptedP;
+      assert.equal(acceptedEvt.callId, String(call1Id));
+
+      // 5. ICE candidate with sdpMid/sdpMLineIndex relayed verbatim ONLY to peer, not sender
+      let senderReceivedIce = false;
+      clientSocket.once('call:ice-candidate', () => {
+        senderReceivedIce = true;
+      });
+      const peerIceP = waitForSocketEvent(consultantSocket, 'call:ice-candidate');
+      const candidateObj = {
+        candidate: 'candidate:42 1 UDP 2122252543 10.0.0.5 40000 typ host',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      };
+      await emitWithAck(clientSocket, 'call:ice-candidate', {
+        callId: String(call1Id),
+        candidate: candidateObj,
+      });
+      const relayedIce = await peerIceP;
+      assert.equal(relayedIce.callId, String(call1Id));
+      assert.deepEqual(relayedIce.candidate, candidateObj);
+      assert.equal(senderReceivedIce, false);
+
+      // 6. GET /api/calls/active returns normalized active call
+      const activeRes = createMockRes();
+      await callController.getActiveCall({ user: { _id: clientId } }, activeRes, (e) => {
+        throw e;
+      });
+      assert.equal(activeRes.statusCode, 200);
+      assert.equal(activeRes.body.data.callId, String(call1Id));
+      assert.equal(activeRes.body.data.status, 'active');
+      assert.equal(activeRes.body.data.activeCall.callId, String(call1Id));
+
+      // 7. call:end with reason: 'page_unload' emits call:ended with callId, reason, durationSeconds and clears busy lock
+      const peerEndedP = waitForSocketEvent(consultantSocket, 'call:ended');
+      const endAck = await emitWithAck(clientSocket, 'call:end', {
+        callId: String(call1Id),
+        reason: 'page_unload',
+        durationSeconds: 18,
+      });
+      assert.equal(endAck.success, true);
+      assert.equal(endAck.callId, String(call1Id));
+      const endedEvt = await peerEndedP;
+      assert.equal(endedEvt.callId, String(call1Id));
+      assert.equal(endedEvt.reason, 'page_unload');
+      assert.equal(endedEvt.durationSeconds, 18);
+
+      // 8. Second call via REST POST /api/calls/initiate succeeds because busy lock cleared, and REST reject emits call:rejected + call:ended with callId
+      const restInitRes = createMockRes();
+      const incoming2P = waitForSocketEvent(consultantSocket, 'call:incoming');
+      await callController.initiateCall(
+        {
+          user: { _id: clientId, name: 'Client A', role: 'user', avatar: '' },
+          body: { calleeId: String(consultantId), callType: 'audio' },
+        },
+        restInitRes,
+        (e) => {
+          throw e;
+        }
+      );
+      assert.equal(restInitRes.statusCode, 201);
+      assert.equal(restInitRes.body.data.callId, String(call2Id));
+      assert.equal(restInitRes.body.data.status, 'ringing');
+      await incoming2P;
+
+      const rejectedP = waitForSocketEvent(clientSocket, 'call:rejected');
+      const ended2P = waitForSocketEvent(clientSocket, 'call:ended');
+      const restRejectRes = createMockRes();
+      await callController.rejectCall(
+        {
+          params: { id: String(call2Id) },
+          user: { _id: consultantId, name: 'Consultant B', role: 'consultant', avatar: '' },
+          body: { reason: 'busy_now' },
+        },
+        restRejectRes,
+        (e) => {
+          throw e;
+        }
+      );
+      assert.equal(restRejectRes.statusCode, 200);
+      assert.equal(restRejectRes.body.data.callId, String(call2Id));
+      assert.equal(restRejectRes.body.data.status, 'rejected');
+      const [rejectedEvt, ended2Evt] = await Promise.all([rejectedP, ended2P]);
+      assert.equal(rejectedEvt.callId, String(call2Id));
+      assert.equal(ended2Evt.callId, String(call2Id));
+      assert.equal(ended2Evt.reason, 'busy_now');
+    } finally {
+      if (clientSocket) clientSocket.disconnect();
+      if (consultantSocket) consultantSocket.disconnect();
       await closeSocketServer(io);
       await new Promise((resolve) => server.close(resolve));
     }
