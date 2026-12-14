@@ -8,6 +8,7 @@ const jobValidators = require('./jobValidators');
 const callValidators = require('./callValidators');
 const newsletterValidators = require('./newsletterValidators');
 const userValidators = require('./userValidators');
+const aiValidators = require('./aiValidators');
 
 module.exports = {
   ...common,
@@ -20,4 +21,5 @@ module.exports = {
   ...callValidators,
   ...newsletterValidators,
   ...userValidators,
+  ...aiValidators,
 };

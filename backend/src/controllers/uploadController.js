@@ -44,6 +44,13 @@ const UNSAFE_INLINE_MIME_TYPES = new Set([
   'application/ecmascript',
 ]);
 
+const RESPONSE_AUDIO_MIME_ALIASES = {
+  'audio/m4a': 'audio/mp4',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/mp3': 'audio/mpeg',
+  'audio/x-wav': 'audio/wav',
+};
+
 const formatSizeLabel = (bytes) => {
   if (!bytes || bytes < 1024) return `${Math.max(1, bytes || 1)} B`;
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -52,21 +59,53 @@ const formatSizeLabel = (bytes) => {
 
 const createUpload = async (req, res, next) => {
   try {
-    const rawName = String(req.body.name || 'attachment').trim().slice(0, 255);
-    const rawData = typeof req.body.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+    const isMultipartFile = Boolean(req.file && Buffer.isBuffer(req.file.buffer));
+    const rawName = String(
+      req.body?.name || (isMultipartFile ? req.file.originalname : '') || 'attachment'
+    )
+      .trim()
+      .slice(0, 255);
+    const ext = path.extname(rawName).toLowerCase();
+    const typeHint = String(req.body?.type || '').trim().toLowerCase();
 
-    if (!rawData) {
-      return next(new AppError('File content is required.', 400));
+    let buffer;
+    let explicitMime = '';
+
+    if (isMultipartFile) {
+      buffer = req.file.buffer;
+      explicitMime = String(req.body?.mimeType || req.file.mimetype || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+    } else {
+      const rawData = typeof req.body.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+
+      if (!rawData) {
+        return next(new AppError('File content is required.', 400));
+      }
+
+      const dataUrlMatch = rawData.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,(.*)$/is);
+      const inferredMime = dataUrlMatch ? dataUrlMatch[1].trim() : '';
+      explicitMime = String(req.body.mimeType || inferredMime || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+
+      const base64MarkerIndex = rawData.indexOf(';base64,');
+      const base64Body = dataUrlMatch
+        ? dataUrlMatch[2]
+        : base64MarkerIndex !== -1
+          ? rawData.slice(base64MarkerIndex + 8)
+          : rawData;
+
+      const compactBase64 = base64Body.replace(/\s+/g, '');
+      if (!compactBase64 || !/^[A-Za-z0-9+/=]+$/.test(compactBase64)) {
+        return next(new AppError('Uploaded file must be valid base64 data.', 400));
+      }
+
+      buffer = Buffer.from(compactBase64, 'base64');
     }
 
-    const dataUrlMatch = rawData.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,(.*)$/is);
-    const inferredMime = dataUrlMatch ? dataUrlMatch[1].trim() : '';
-    const ext = path.extname(rawName).toLowerCase();
-    const typeHint = String(req.body.type || '').trim().toLowerCase();
-    const explicitMime = String(req.body.mimeType || inferredMime || '')
-      .split(';')[0]
-      .trim()
-      .toLowerCase();
     const extensionMime =
       AUDIO_EXTENSION_MIME_MAP[ext] ||
       IMAGE_EXTENSION_MIME_MAP[ext] ||
@@ -77,19 +116,6 @@ const createUpload = async (req, res, next) => {
         : extensionMime || explicitMime || 'application/octet-stream'
     ).slice(0, 120);
 
-    const base64MarkerIndex = rawData.indexOf(';base64,');
-    const base64Body = dataUrlMatch
-      ? dataUrlMatch[2]
-      : base64MarkerIndex !== -1
-        ? rawData.slice(base64MarkerIndex + 8)
-        : rawData;
-
-    const compactBase64 = base64Body.replace(/\s+/g, '');
-    if (!compactBase64 || !/^[A-Za-z0-9+/=]+$/.test(compactBase64)) {
-      return next(new AppError('Uploaded file must be valid base64 data.', 400));
-    }
-
-    const buffer = Buffer.from(compactBase64, 'base64');
     if (!buffer || buffer.length === 0) {
       return next(new AppError('Uploaded file could not be decoded.', 400));
     }
@@ -136,6 +162,43 @@ const createUpload = async (req, res, next) => {
   }
 };
 
+const parseByteRange = (rangeHeader, totalLength) => {
+  const match = String(rangeHeader || '').trim().match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match) return { error: true };
+
+  const rawStart = match[1];
+  const rawEnd = match[2];
+  if (!rawStart && !rawEnd) return { error: true };
+
+  let start;
+  let end;
+  if (!rawStart) {
+    const suffixLength = Number(rawEnd);
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return { error: true };
+    start = Math.max(0, totalLength - suffixLength);
+    end = totalLength - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Number(rawEnd) : totalLength - 1;
+  }
+
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end < start ||
+    start >= totalLength
+  ) {
+    return { error: true };
+  }
+
+  return {
+    error: false,
+    start,
+    end: Math.min(end, totalLength - 1),
+  };
+};
+
 const getUploadById = async (req, res, next) => {
   try {
     const doc = await Upload.findById(req.params.id);
@@ -150,16 +213,38 @@ const getUploadById = async (req, res, next) => {
       .trim()
       .toLowerCase();
     const isUnsafeInline = UNSAFE_INLINE_MIME_TYPES.has(baseMime);
+    const responseMime = isUnsafeInline
+      ? 'application/octet-stream'
+      : RESPONSE_AUDIO_MIME_ALIASES[baseMime] || baseMime || 'application/octet-stream';
+
+    const buffer = Buffer.isBuffer(doc.data) ? doc.data : Buffer.from(doc.data || '');
+    const totalLength = buffer.length;
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=86400');
-    res.setHeader('Content-Type', isUnsafeInline ? 'application/octet-stream' : baseMime || 'application/octet-stream');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', responseMime);
     res.setHeader(
       'Content-Disposition',
       `${isUnsafeInline ? 'attachment' : 'inline'}; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`
     );
 
-    return res.send(doc.data);
+    const rangeHeader = req.headers?.range;
+    if (rangeHeader && totalLength > 0) {
+      const parsed = parseByteRange(rangeHeader, totalLength);
+      if (parsed.error) {
+        res.setHeader('Content-Range', `bytes */${totalLength}`);
+        return res.status(416).end();
+      }
+
+      const chunk = buffer.subarray(parsed.start, parsed.end + 1);
+      res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalLength}`);
+      res.setHeader('Content-Length', String(chunk.length));
+      return res.status(206).send(chunk);
+    }
+
+    res.setHeader('Content-Length', String(totalLength));
+    return res.status(200).send(buffer);
   } catch (err) {
     return next(err);
   }

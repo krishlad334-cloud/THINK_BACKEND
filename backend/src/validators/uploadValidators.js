@@ -22,10 +22,19 @@ const createUploadRules = [
     .isIn(['image', 'video', 'audio', 'document'])
     .withMessage('type must be image, video, audio, or document'),
   body('dataBase64')
-    .notEmpty()
-    .withMessage('File content is required')
+    .optional({ values: 'null' })
     .isString()
     .withMessage('dataBase64 must be a base64 string'),
+  body().custom((_value, { req }) => {
+    if (req.file && Buffer.isBuffer(req.file.buffer)) {
+      return true;
+    }
+    const raw = req.body?.dataBase64;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      throw new Error('File content is required');
+    }
+    return true;
+  }),
   handleValidation,
 ];
 

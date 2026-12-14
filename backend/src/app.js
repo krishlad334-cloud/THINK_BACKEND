@@ -14,6 +14,7 @@ const uploadRoutes = require('./routes/uploadRoutes');
 const jobRoutes = require('./routes/jobRoutes');
 const callRoutes = require('./routes/callRoutes');
 const userRoutes = require('./routes/userRoutes');
+const aiRoutes = require('./routes/aiRoutes');
 const { getUploadById } = require('./controllers/uploadController');
 const { corsOptions } = require('./config/cors');
 const { requireDatabaseReady } = require('./middleware/dbReady');
@@ -67,8 +68,8 @@ if (process.env.NODE_ENV !== 'test') {
   app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 }
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use(express.text({ type: 'text/plain', limit: '32kb' }));
 
 app.get('/health', lightweightHealthHandler);
@@ -87,6 +88,7 @@ app.use('/api/uploads', uploadRoutes);
 app.use('/api/jobs', jobRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/ai', aiRoutes);
 app.use('/api', notFoundHandler);
 
 // Direct asset URLs like /uploads/<id> in addition to /api/uploads/<id>
