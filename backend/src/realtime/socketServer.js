@@ -67,6 +67,16 @@ const safeAck = (ack, payload) => {
   }
 };
 
+const resolvePayloadCallId = (payload) =>
+  String(
+    payload?.callId ||
+      payload?._id ||
+      payload?.id ||
+      payload?.call?.callId ||
+      payload?.call?._id ||
+      ''
+  ).trim();
+
 const withSocketHandler = (socket, eventName, handler) => async (payload = {}, ack) => {
   try {
     const data = await handler(payload || {});
@@ -109,9 +119,9 @@ const withSocketHandler = (socket, eventName, handler) => async (payload = {}, a
     };
     safeAck(ack, errorPayload);
     socket.emit('call:error', errorPayload);
-    if (eventName.startsWith('call') || eventName.startsWith('webrtc') || eventName === 'ice-candidate') {
+    if (['call:initiate', 'call:invite', 'initiate-call'].includes(eventName)) {
       socket.emit('call-failed', {
-        callId: errorPayload.callId || payload?.callId || null,
+        callId: errorPayload.callId || resolvePayloadCallId(payload) || null,
         reason: code,
         message,
       });
@@ -230,6 +240,13 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:initiate',
       withSocketHandler(socket, 'call:initiate', async (payload) => {
+        console.info('[CallTrace] socket call:initiate received', {
+          callerId: socket.userId,
+          calleeId: payload.calleeId || null,
+          conversationId: payload.conversationId || null,
+          thoughtId: payload.thoughtId || null,
+          callType: payload.callType || 'video',
+        });
         let result;
         try {
           result = await initiateCallSession({
@@ -245,6 +262,10 @@ const initSocketServer = (httpServer) => {
           });
         } catch (err) {
           if (err?.data?.busy) {
+            console.info('[CallTrace] socket call:initiate rejected (caller busy)', {
+              callerId: socket.userId,
+              activeCallId: err.data.callId || err.data.activeCallId || null,
+            });
             throw new AppError('User is on another call', 409, {
               code: 'USER_BUSY',
               busy: true,
@@ -256,6 +277,11 @@ const initSocketServer = (httpServer) => {
         }
 
         if (result.busy) {
+          console.info('[CallTrace] socket call:initiate rejected (callee busy)', {
+            callerId: socket.userId,
+            calleeId: payload.calleeId || null,
+            callId: result.call ? String(result.call._id) : null,
+          });
           const busyErr = new AppError('User is on another call', 409, {
             code: 'USER_BUSY',
             busy: true,
@@ -277,7 +303,7 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:ring-ack',
       withSocketHandler(socket, 'call:ring-ack', async (payload) => {
-        const callId = String(payload.callId || '').trim();
+        const callId = resolvePayloadCallId(payload);
         if (!OBJECT_ID_HEX_REGEX.test(callId)) {
           throw new AppError('Invalid call ID format.', 400);
         }
@@ -319,14 +345,20 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:accept',
       withSocketHandler(socket, 'call:accept', async (payload) => {
+        const targetCallId = resolvePayloadCallId(payload);
+        console.info('[CallTrace] socket call:accept received', {
+          callId: targetCallId,
+          userId: socket.userId,
+          socketId: socket.id,
+        });
         const result = await acceptCallSession({
-          callId: payload.callId,
+          callId: targetCallId,
           user,
           socketId: socket.id,
         });
         const acceptedCall = result.call;
         const connectedPayload = {
-          callId: String(acceptedCall?._id || payload.callId),
+          callId: String(acceptedCall?._id || targetCallId),
           callerId: acceptedCall?.caller ? String(acceptedCall.caller) : null,
           calleeId: acceptedCall?.callee ? String(acceptedCall.callee) : null,
           conversationId: acceptedCall?.conversation ? String(acceptedCall.conversation) : null,
@@ -335,11 +367,8 @@ const initSocketServer = (httpServer) => {
             : acceptedCall?.thoughtIdRaw || null,
           call: acceptedCall,
           callType: acceptedCall?.callType || null,
-          status: 'active',
+          status: acceptedCall?.status || 'active',
         };
-        // The accepting device already knows it accepted; give it a distinct
-        // event so it can enter the active-call screen without consuming the
-        // caller-only call-accepted transition.
         socket.emit('call:connected', connectedPayload);
         socket.emit('call-connected', connectedPayload);
         return {
@@ -357,7 +386,7 @@ const initSocketServer = (httpServer) => {
       'call:reject',
       withSocketHandler(socket, 'call:reject', (payload) =>
         rejectCallSession({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           user,
           reason: payload.reason,
         })
@@ -367,7 +396,13 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:end',
       withSocketHandler(socket, 'call:end', async (payload) => {
-        let targetCallId = payload.callId;
+        let targetCallId = resolvePayloadCallId(payload);
+        console.info('[CallTrace] socket call:end received', {
+          callId: targetCallId || null,
+          userId: socket.userId,
+          reason: payload.reason || null,
+          durationSeconds: payload.durationSeconds ?? null,
+        });
         if (!targetCallId) {
           const openCall = await CallLog.findOne({
             status: { $in: ACTIVE_CALL_STATUSES },
@@ -394,7 +429,7 @@ const initSocketServer = (httpServer) => {
           throw new AppError('WebRTC offer SDP is required.', 400);
         }
         return relayWebRTCSignal({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:offer',
           payload: {
@@ -413,7 +448,7 @@ const initSocketServer = (httpServer) => {
           throw new AppError('WebRTC answer SDP is required.', 400);
         }
         return relayWebRTCSignal({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:answer',
           payload: { sdp: payload.sdp },
@@ -432,7 +467,7 @@ const initSocketServer = (httpServer) => {
           throw new AppError('WebRTC ICE candidate is required.', 400);
         }
         return relayWebRTCSignal({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:ice-candidate',
           payload: { candidate: payload.candidate },
@@ -502,7 +537,7 @@ const initSocketServer = (httpServer) => {
         }
 
         return relayWebRTCSignal({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:signal',
           payload: signalPayload,
@@ -532,7 +567,7 @@ const initSocketServer = (httpServer) => {
       'call:media-state',
       withSocketHandler(socket, 'call:media-state', (payload) =>
         updateCallMediaState({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           userId: user._id,
           audioEnabled: payload.audioEnabled,
           videoEnabled: payload.videoEnabled,
@@ -546,7 +581,7 @@ const initSocketServer = (httpServer) => {
         const requestedType =
           (payload.toCallType || payload.targetType) === 'audio' ? 'audio' : 'video';
         return relayWebRTCSignal({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:upgrade-request',
           payload: {
@@ -563,7 +598,7 @@ const initSocketServer = (httpServer) => {
         const requestedType =
           (payload.toCallType || payload.targetType) === 'audio' ? 'audio' : 'video';
         return relayWebRTCSignal({
-          callId: payload.callId,
+          callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:upgrade-response',
           payload: {

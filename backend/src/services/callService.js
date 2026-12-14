@@ -17,7 +17,13 @@ const {
 } = require('../realtime/ioRegistry');
 
 const OBJECT_ID_HEX_REGEX = /^[a-fA-F0-9]{24}$/;
-const ACTIVE_CALL_STATUSES = ['ringing', 'active', 'connecting', 'connected'];
+const ACTIVE_CALL_STATUSES = ['ringing', 'accepted', 'connecting', 'connected', 'active'];
+const ACCEPTED_OR_ACTIVE_CALL_STATUSES = new Set([
+  'accepted',
+  'connecting',
+  'connected',
+  'active',
+]);
 const TERMINAL_CALL_STATUSES = new Set([
   'ended',
   'rejected',
@@ -122,13 +128,16 @@ const buildCallChatSummaryText = (call) => {
 const clearRingTimer = (callId) => {
   const key = String(callId || '');
   const timer = ringTimers.get(key);
+  let cleared = false;
   if (timer) {
     clearTimeout(timer);
     ringTimers.delete(key);
+    cleared = true;
   }
   pendingOffers.delete(key);
   const session = callSessions.get(key);
   if (session?.timers) session.timers.ring = null;
+  return cleared;
 };
 
 const clearDisconnectTimer = (userId) => {
@@ -209,15 +218,17 @@ const emitCallLifecycleEvent = (call, eventName, extraPayload = {}) => {
   if (!call) return;
   const serializedCall = typeof call.toJSON === 'function' ? call.toJSON() : call;
   const defaultReason = call.endReason || '';
+  const callerId = call.caller ? extractIdString(call.caller) : null;
+  const calleeId = call.callee ? extractIdString(call.callee) : null;
   const payload = {
     callId: String(call._id),
     call: serializedCall,
     conversationId: call.conversation ? extractIdString(call.conversation) : null,
     thoughtId: call.thought ? extractIdString(call.thought) : call.thoughtIdRaw || null,
-    caller: call.caller ? extractIdString(call.caller) : null,
-    callee: call.callee ? extractIdString(call.callee) : null,
-    callerId: call.caller ? extractIdString(call.caller) : null,
-    calleeId: call.callee ? extractIdString(call.callee) : null,
+    caller: callerId,
+    callee: calleeId,
+    callerId,
+    calleeId,
     callType: call.callType,
     status: call.status,
     startedAt: call.startedAt || null,
@@ -229,8 +240,20 @@ const emitCallLifecycleEvent = (call, eventName, extraPayload = {}) => {
     ...extraPayload,
   };
 
-  if (call.caller) emitContractEvent(extractIdString(call.caller), eventName, payload);
-  if (call.callee) emitContractEvent(extractIdString(call.callee), eventName, payload);
+  if (eventName === 'call:ended') {
+    console.info('[CallTrace] call:ended emitted', {
+      callId: payload.callId,
+      callerId,
+      calleeId,
+      status: payload.status,
+      reason: payload.reason || payload.endReason || 'unknown',
+      durationSeconds: payload.durationSeconds,
+      endedBy: payload.endedBy?._id || payload.endedBy?.id || (call.endedBy ? extractIdString(call.endedBy) : null),
+    });
+  }
+
+  if (callerId) emitContractEvent(callerId, eventName, payload);
+  if (calleeId) emitContractEvent(calleeId, eventName, payload);
   emitToCall(call._id, eventName, payload);
 };
 
@@ -427,7 +450,18 @@ const resolveConversationAndCallee = async ({
 };
 
 const handleRingTimeout = async (callId) => {
-  clearRingTimer(callId);
+  const key = String(callId || '');
+  const session = callSessions.get(key);
+  if (session && session.status !== 'ringing') {
+    clearRingTimer(key);
+    console.info('[CallTrace] ring timeout skipped; call already past ringing', {
+      callId: key,
+      sessionStatus: session.status,
+    });
+    return null;
+  }
+
+  clearRingTimer(key);
 
   const missedCall = await CallLog.findOneAndUpdate(
     { _id: callId, status: 'ringing' },
@@ -442,9 +476,15 @@ const handleRingTimeout = async (callId) => {
     { returnDocument: 'after' }
   );
 
-  if (!missedCall) return null;
+  if (!missedCall || missedCall.status !== 'missed') {
+    console.info('[CallTrace] ring timeout skipped; DB call no longer ringing', {
+      callId: key,
+      dbStatus: missedCall?.status || null,
+    });
+    return null;
+  }
 
-  callSessions.delete(String(callId));
+  callSessions.delete(key);
 
   cleanupCallRooms(missedCall);
   emitCallLifecycleEvent(missedCall, 'call:missed', { reason: 'missed_timeout' });
@@ -462,15 +502,18 @@ const handleRingTimeout = async (callId) => {
 };
 
 const scheduleRingTimeout = (callId, timeoutMs) => {
-  clearRingTimer(callId);
+  const key = String(callId || '');
+  const session = callSessions.get(key);
+  if (session && session.status !== 'ringing') return;
+
+  clearRingTimer(key);
   const timer = setTimeout(() => {
     handleRingTimeout(callId).catch((err) => {
       console.warn('[Ring Timeout Error]', err.message);
     });
   }, timeoutMs);
   if (typeof timer.unref === 'function') timer.unref();
-  ringTimers.set(String(callId), timer);
-  const session = callSessions.get(String(callId));
+  ringTimers.set(key, timer);
   if (session) session.timers.ring = timer;
 };
 
@@ -700,6 +743,16 @@ const initiateCallSession = async ({
   scheduleRingTimeout(call._id, ringTimeoutMs);
 
   const calleeOnline = isUserOnline(context.calleeUser._id);
+  console.info('[CallTrace] call:initiate created', {
+    callId: String(call._id),
+    callerId: String(callerUser._id),
+    calleeId: String(context.calleeUser._id),
+    conversationId: call.conversation ? String(call.conversation) : null,
+    callType: normalizedType,
+    status: call.status,
+    calleeOnline,
+    ringTimeoutMs,
+  });
   const incomingPayload = {
     callId: String(call._id),
     call: call.toJSON(),
@@ -768,13 +821,26 @@ const initiateCallSession = async ({
 };
 
 const acceptCallSession = async ({ callId, user, socketId = null }) => {
-  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+  const cleanCallId = String(callId || '').trim();
+  if (!OBJECT_ID_HEX_REGEX.test(cleanCallId)) {
     throw new AppError('Invalid call ID format.', 400);
+  }
+
+  // Synchronously cancel any pending ring timeout before awaiting MongoDB if this
+  // session belongs to the accepting callee/admin so it cannot fire mid-accept.
+  const preSession = callSessions.get(cleanCallId);
+  let clearedRingTimer = false;
+  if (
+    preSession &&
+    (idsEqual(preSession.calleeId, user._id) || user.role === 'admin')
+  ) {
+    clearedRingTimer = clearRingTimer(cleanCallId) || clearedRingTimer;
+    preSession.status = 'active';
   }
 
   const now = new Date();
   const updated = await CallLog.findOneAndUpdate(
-    { _id: callId, callee: user._id, status: 'ringing' },
+    { _id: cleanCallId, callee: user._id, status: 'ringing' },
     {
       $set: {
         status: 'active',
@@ -785,14 +851,59 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
   );
 
   if (!updated) {
-    const existing = await CallLog.findById(callId);
+    const existing = await CallLog.findById(cleanCallId);
     if (!existing) {
       throw new AppError('Call session not found.', 404);
     }
     if (!idsEqual(existing.callee, user._id) && user.role !== 'admin') {
       throw new AppError('Only the recipient can accept this incoming call.', 403);
     }
-    if (existing.status === 'active') {
+    if (ACCEPTED_OR_ACTIVE_CALL_STATUSES.has(existing.status)) {
+      clearedRingTimer = clearRingTimer(existing._id) || clearedRingTimer;
+      const existingSession = callSessions.get(String(existing._id));
+      if (existingSession) existingSession.status = existing.status;
+      clearDisconnectTimer(existing.caller);
+      clearDisconnectTimer(existing.callee);
+      joinRoomForUserSockets(user._id, callRoom(existing._id));
+
+      if (!existing.acceptedAt) {
+        existing.acceptedAt = now;
+        await CallLog.updateOne(
+          { _id: existing._id, acceptedAt: null },
+          { $set: { acceptedAt: now } }
+        ).catch(() => {});
+      }
+
+      const serializedExisting =
+        typeof existing.toJSON === 'function' ? existing.toJSON() : existing;
+      const callerId = existing.caller ? extractIdString(existing.caller) : null;
+      const calleeId = existing.callee ? extractIdString(existing.callee) : null;
+      const idempotentPayload = {
+        callId: String(existing._id),
+        call: serializedExisting,
+        conversationId: existing.conversation ? extractIdString(existing.conversation) : null,
+        callerId,
+        calleeId,
+        callType: existing.callType,
+        status: existing.status,
+        acceptedAt: existing.acceptedAt
+          ? new Date(existing.acceptedAt).toISOString()
+          : now.toISOString(),
+        acceptedBy: toUserSummary(user),
+      };
+
+      console.info('[CallTrace] call:accept idempotent', {
+        callId: String(existing._id),
+        callerId,
+        calleeId,
+        acceptedBy: extractIdString(user._id),
+        status: existing.status,
+        clearedRingTimer,
+      });
+
+      if (callerId) emitContractEvent(callerId, 'call:accepted', idempotentPayload);
+      if (calleeId) emitContractEvent(calleeId, 'call:accepted', idempotentPayload);
+
       return { callId: String(existing._id), call: existing, alreadyActive: true };
     }
     throw new AppError(`Call can no longer be accepted (status: ${existing.status}).`, 409, {
@@ -803,9 +914,9 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
   }
 
   const pendingOffer = pendingOffers.get(String(updated._id)) || null;
-  clearRingTimer(updated._id);
+  clearedRingTimer = clearRingTimer(updated._id) || clearedRingTimer;
   const acceptedSession = callSessions.get(String(updated._id));
-  if (acceptedSession) acceptedSession.status = 'active';
+  if (acceptedSession) acceptedSession.status = updated.status || 'active';
   clearDisconnectTimer(updated.caller);
   clearDisconnectTimer(updated.callee);
 
@@ -826,34 +937,53 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
     );
   }
 
-  // Acceptance is directional: only the caller transitions from ringing to active.
-  // Broadcasting this event back to the accepting callee can make an incoming-call
-  // screen treat its own pickup as a remote lifecycle change and immediately close.
+  const callerId = updated.caller ? extractIdString(updated.caller) : null;
+  const calleeId = updated.callee ? extractIdString(updated.callee) : null;
   const acceptedPayload = {
     callId: String(updated._id),
     call: typeof updated.toJSON === 'function' ? updated.toJSON() : updated,
-    conversationId: updated.conversation ? String(updated.conversation) : null,
-    callerId: updated.caller ? extractIdString(updated.caller) : null,
-    calleeId: updated.callee ? extractIdString(updated.callee) : null,
+    conversationId: updated.conversation ? extractIdString(updated.conversation) : null,
+    callerId,
+    calleeId,
     callType: updated.callType,
     status: updated.status,
     acceptedAt: now.toISOString(),
     acceptedBy: toUserSummary(user),
   };
-  emitContractEvent(extractIdString(updated.caller), 'call:accepted', acceptedPayload);
+
+  console.info('[CallTrace] call:accept transitioned', {
+    callId: String(updated._id),
+    callerId,
+    calleeId,
+    acceptedBy: extractIdString(user._id),
+    status: updated.status,
+    clearedRingTimer,
+  });
+
+  if (callerId) emitContractEvent(callerId, 'call:accepted', acceptedPayload);
+  if (calleeId) emitContractEvent(calleeId, 'call:accepted', acceptedPayload);
 
   return { callId: String(updated._id), call: updated, alreadyActive: false, pendingOffer };
 };
 
 const rejectCallSession = async ({ callId, user, reason = 'callee_rejected' }) => {
-  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+  const cleanCallId = String(callId || '').trim();
+  if (!OBJECT_ID_HEX_REGEX.test(cleanCallId)) {
     throw new AppError('Invalid call ID format.', 400);
+  }
+
+  const preSession = callSessions.get(cleanCallId);
+  if (
+    preSession &&
+    (idsEqual(preSession.calleeId, user._id) || user.role === 'admin')
+  ) {
+    clearRingTimer(cleanCallId);
   }
 
   const cleanReason = String(reason || 'callee_rejected').trim().slice(0, 80);
   const now = new Date();
   const updated = await CallLog.findOneAndUpdate(
-    { _id: callId, callee: user._id, status: 'ringing' },
+    { _id: cleanCallId, callee: user._id, status: 'ringing' },
     {
       $set: {
         status: 'rejected',
@@ -867,7 +997,7 @@ const rejectCallSession = async ({ callId, user, reason = 'callee_rejected' }) =
   );
 
   if (!updated) {
-    const existing = await CallLog.findById(callId);
+    const existing = await CallLog.findById(cleanCallId);
     if (!existing) {
       throw new AppError('Call session not found.', 404);
     }
@@ -875,6 +1005,7 @@ const rejectCallSession = async ({ callId, user, reason = 'callee_rejected' }) =
       throw new AppError('Only the recipient can decline this incoming call.', 403);
     }
     if (TERMINAL_CALL_STATUSES.has(existing.status)) {
+      clearRingTimer(existing._id);
       return { callId: String(existing._id), call: existing, alreadyEnded: true };
     }
     throw new AppError(`Cannot decline call in status '${existing.status}'.`, 409);
@@ -1301,13 +1432,15 @@ const handleUserSocketConnected = async (socket) => {
     // Rehydrate the caller's state after a socket reconnect. Without this,
     // the caller can remain on the ringing screen even though the callee
     // already accepted the call while the caller was reconnecting.
-    if (call.status === 'active' && idsEqual(call.caller, user._id)) {
+    if (ACCEPTED_OR_ACTIVE_CALL_STATUSES.has(call.status) && idsEqual(call.caller, user._id)) {
       const acceptedPayload = {
         callId: String(call._id),
         call: call.toJSON(),
         conversationId: call.conversation ? String(call.conversation) : null,
+        callerId: call.caller ? extractIdString(call.caller) : null,
+        calleeId: call.callee ? extractIdString(call.callee) : null,
         callType: call.callType,
-        status: 'active',
+        status: call.status,
         acceptedAt: call.acceptedAt || null,
         acceptedBy: {
           _id: call.callee,
@@ -1319,12 +1452,15 @@ const handleUserSocketConnected = async (socket) => {
       socket.emit('call-accepted', acceptedPayload);
     }
 
-    if (call.status === 'active' && idsEqual(call.callee, user._id)) {
+    if (ACCEPTED_OR_ACTIVE_CALL_STATUSES.has(call.status) && idsEqual(call.callee, user._id)) {
       const connectedPayload = {
         callId: String(call._id),
         call: call.toJSON(),
+        callerId: call.caller ? extractIdString(call.caller) : null,
+        calleeId: call.callee ? extractIdString(call.callee) : null,
+        conversationId: call.conversation ? String(call.conversation) : null,
         callType: call.callType,
-        status: 'active',
+        status: call.status,
       };
       socket.emit('call:connected', connectedPayload);
       socket.emit('call-connected', connectedPayload);
@@ -1335,6 +1471,7 @@ const handleUserSocketConnected = async (socket) => {
 module.exports = {
   OBJECT_ID_HEX_REGEX,
   ACTIVE_CALL_STATUSES,
+  ACCEPTED_OR_ACTIVE_CALL_STATUSES,
   TERMINAL_CALL_STATUSES,
   extractIdString,
   idsEqual,

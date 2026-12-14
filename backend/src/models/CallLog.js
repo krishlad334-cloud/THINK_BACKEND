@@ -2,6 +2,9 @@ const mongoose = require('mongoose');
 
 const CALL_STATUSES = [
   'ringing',
+  'accepted',
+  'connecting',
+  'connected',
   'active',
   'ended',
   'rejected',
