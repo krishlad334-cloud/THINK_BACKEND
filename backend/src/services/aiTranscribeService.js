@@ -112,15 +112,25 @@ const cleanTranscriptText = (rawText) => {
     .trim();
 };
 
-const resolveProviderConfig = () => {
-  const geminiKey = String(
-    process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_AI_API_KEY ||
-      process.env.GOOGLE_API_KEY ||
-      ''
-  ).trim();
-  const groqKey = String(process.env.GROQ_API_KEY || '').trim();
-  const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
+const firstNonEmptyEnv = (...names) => {
+  for (const name of names) {
+    const val = String(process.env[name] || '').trim();
+    if (val) return val;
+  }
+  return '';
+};
+
+const resolveProviderConfigs = () => {
+  const geminiKey = firstNonEmptyEnv(
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_AI_API_KEY',
+    'GENAI_API_KEY',
+    'GEMINI_KEY',
+    'AI_API_KEY'
+  );
+  const groqKey = firstNonEmptyEnv('GROQ_API_KEY', 'GROQ_KEY');
+  const openaiKey = firstNonEmptyEnv('OPENAI_API_KEY', 'OPENAI_KEY');
 
   const preferred = String(process.env.AI_TRANSCRIBE_PROVIDER || '')
     .trim()
@@ -141,7 +151,7 @@ const resolveProviderConfig = () => {
     candidates.push({ provider: 'openai', apiKey: openaiKey });
   }
 
-  return candidates[0] || null;
+  return candidates;
 };
 
 const transcribeWithGemini = async ({ apiKey, cleanBase64, normalizedMime }) => {
@@ -253,17 +263,7 @@ const transcribeWithWhisperEndpoint = async ({ endpoint, apiKey, model, buffer, 
   }
 };
 
-const transcribeAudioPayload = async ({ dataBase64, mimeType }) => {
-  const parsed = parseAudioBase64Input({ dataBase64, mimeType });
-  const providerConfig = resolveProviderConfig();
-
-  if (!providerConfig) {
-    throw new AppError(
-      'Speech-to-text service is not configured. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY.',
-      503
-    );
-  }
-
+const invokeProvider = async (providerConfig, parsed) => {
   if (providerConfig.provider === 'gemini') {
     return transcribeWithGemini({
       apiKey: providerConfig.apiKey,
@@ -293,9 +293,39 @@ const transcribeAudioPayload = async ({ dataBase64, mimeType }) => {
   });
 };
 
+const transcribeAudioPayload = async ({ dataBase64, mimeType }) => {
+  const parsed = parseAudioBase64Input({ dataBase64, mimeType });
+  const providerConfigs = resolveProviderConfigs();
+
+  if (providerConfigs.length === 0) {
+    throw new AppError(
+      'Speech-to-text service is not configured. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY.',
+      503
+    );
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < providerConfigs.length; i += 1) {
+    const providerConfig = providerConfigs[i];
+    try {
+      return await invokeProvider(providerConfig, parsed);
+    } catch (err) {
+      lastErr = err;
+      if (i < providerConfigs.length - 1) {
+        console.warn(
+          `[AI Transcribe Fallback] Provider '${providerConfig.provider}' failed (${err.message}); trying '${providerConfigs[i + 1].provider}'.`
+        );
+      }
+    }
+  }
+
+  throw lastErr;
+};
+
 module.exports = {
   MAX_TRANSCRIBE_BYTES,
   stripMimeCodecs,
   parseAudioBase64Input,
+  resolveProviderConfigs,
   transcribeAudioPayload,
 };

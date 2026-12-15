@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 
 const app = require('../src/app');
+const { resolveProviderConfigs } = require('../src/services/aiTranscribeService');
 const AuthSession = require('../src/models/AuthSession');
 const Notification = require('../src/models/Notification');
 const Thought = require('../src/models/Thought');
@@ -90,6 +91,24 @@ const setupAuthStubs = (secretKey = 'test_voice_transcribe_secret_1234567890') =
   };
 };
 
+const clearAiProviderKeys = () => {
+  for (const key of [
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_AI_API_KEY',
+    'GENAI_API_KEY',
+    'GEMINI_KEY',
+    'AI_API_KEY',
+    'GROQ_API_KEY',
+    'GROQ_KEY',
+    'OPENAI_API_KEY',
+    'OPENAI_KEY',
+    'AI_TRANSCRIBE_PROVIDER',
+  ]) {
+    delete process.env[key];
+  }
+};
+
 describe('POST /api/ai/transcribe Speech-to-Text', () => {
   it('requires authentication and validates base64 / size bounds cleanly', async () => {
     const { headers } = setupAuthStubs();
@@ -129,11 +148,7 @@ describe('POST /api/ai/transcribe Speech-to-Text', () => {
 
   it('returns 503 when AI keys are missing and transcribes via Gemini with codec stripping', async () => {
     const { headers } = setupAuthStubs();
-    delete process.env.GEMINI_API_KEY;
-    delete process.env.GOOGLE_AI_API_KEY;
-    delete process.env.GOOGLE_API_KEY;
-    delete process.env.GROQ_API_KEY;
-    delete process.env.OPENAI_API_KEY;
+    clearAiProviderKeys();
 
     const audioBase64 = Buffer.from('sample-audio-bytes').toString('base64');
     const unconfiguredRes = await requestApp('/api/ai/transcribe', {
@@ -233,9 +248,62 @@ describe('POST /api/ai/transcribe Speech-to-Text', () => {
     assert.equal(rateLimitedRes.json.success, false);
   });
 
+  it('supports alternate provider env keys and falls back automatically when a provider fails', async () => {
+    const { headers } = setupAuthStubs();
+    clearAiProviderKeys();
+
+    process.env.AI_API_KEY = 'alt_gemini_key';
+    process.env.GROQ_KEY = 'alt_groq_key';
+    process.env.OPENAI_KEY = 'alt_openai_key';
+
+    assert.deepEqual(
+      resolveProviderConfigs().map((c) => c.provider),
+      ['gemini', 'groq', 'openai']
+    );
+
+    const originalFetch = global.fetch;
+    const callOrder = [];
+    stubMethod(global, 'fetch', async (url, opts) => {
+      const target = String(url);
+      if (target.includes('generativelanguage.googleapis.com')) {
+        callOrder.push('gemini');
+        return { ok: false, status: 429, text: async () => 'Quota exceeded' };
+      }
+      if (target.includes('api.groq.com')) {
+        callOrder.push('groq');
+        assert.equal(opts.headers.Authorization, 'Bearer alt_groq_key');
+        return { ok: false, status: 400, text: async () => 'Unsupported format' };
+      }
+      if (target.includes('api.openai.com')) {
+        callOrder.push('openai');
+        assert.equal(opts.headers.Authorization, 'Bearer alt_openai_key');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ text: '  Haan bilkul, fallback kaam kar gaya.  ' }),
+        };
+      }
+      return originalFetch(url, opts);
+    });
+
+    const res = await requestApp('/api/ai/transcribe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        mimeType: 'audio/x-m4a;codecs=mp4a.40.2',
+        dataBase64: `data:audio/x-m4a;base64,${Buffer.from('m4a-bytes').toString('base64')}`,
+      }),
+    });
+
+    assert.deepEqual(callOrder, ['gemini', 'groq', 'openai']);
+    assert.equal(res.status, 200);
+    assert.equal(res.json.success, true);
+    assert.deepEqual(res.json.data, { text: 'Haan bilkul, fallback kaam kar gaya.' });
+  });
+
   it('supports Groq/OpenAI Whisper fallback when configured', async () => {
     const { headers } = setupAuthStubs();
-    delete process.env.GEMINI_API_KEY;
+    clearAiProviderKeys();
     process.env.GROQ_API_KEY = 'fake_groq_key_123';
 
     const originalFetch = global.fetch;
