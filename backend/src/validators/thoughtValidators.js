@@ -5,7 +5,7 @@ const {
   THOUGHT_STATUSES,
   URGENCY_LEVELS,
 } = require('../models/Thought');
-const { handleValidation, normalizeCategory } = require('./common');
+const { handleValidation, isEmptyInput, normalizeCategory } = require('./common');
 
 const composeThoughtMessage = (value, bodyObj = {}) => {
   if (typeof value === 'string' && value.trim()) return value.trim();
@@ -57,17 +57,21 @@ const createThoughtRules = [
     })
     .customSanitizer((value, { req }) => composeThoughtMessage(value, req.body)),
   body('category')
-    .optional({ values: 'null' })
-    .customSanitizer(normalizeCategory)
+    .customSanitizer((value) => {
+      if (isEmptyInput(value)) return 'other';
+      return normalizeCategory(value);
+    })
     .isIn(THOUGHT_CATEGORIES)
     .withMessage(`Category must be one of: ${THOUGHT_CATEGORIES.join(', ')}`),
   body('solverType')
+    .customSanitizer((value) => (isEmptyInput(value) ? undefined : value))
     .optional({ values: 'null' })
     .trim()
     .toLowerCase()
     .isIn(SOLVER_TYPES)
     .withMessage(`Solver type must be one of: ${SOLVER_TYPES.join(', ')}`),
   body('urgency')
+    .customSanitizer((value) => (isEmptyInput(value) ? undefined : value))
     .optional({ values: 'null' })
     .trim()
     .isIn(URGENCY_LEVELS)

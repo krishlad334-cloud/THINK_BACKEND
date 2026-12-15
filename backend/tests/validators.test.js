@@ -92,6 +92,21 @@ describe('Express-Validator Rules', () => {
     assert.equal(req.body.message, 'Launch plan\n\nHow do I structure my go-to-market?');
   });
 
+  it('defaults empty, null, or General category to other in createThoughtRules', async () => {
+    for (const category of [undefined, null, '', '   ', 'null', 'General', 'General Consultation']) {
+      const body = {
+        name: 'Alice',
+        email: 'alice@example.com',
+        message: 'Need quick advice',
+      };
+      if (category !== undefined) body.category = category;
+
+      const { error, req } = await runValidationChain(createThoughtRules, { body });
+      assert.equal(error, null);
+      assert.equal(req.body.category, 'other');
+    }
+  });
+
   it('rejects composed title + description exceeding 3000 characters', async () => {
     const title = 'T'.repeat(20);
     const description = 'D'.repeat(2990);

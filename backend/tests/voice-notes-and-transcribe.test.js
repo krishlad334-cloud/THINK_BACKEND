@@ -6,6 +6,8 @@ const mongoose = require('mongoose');
 
 const app = require('../src/app');
 const AuthSession = require('../src/models/AuthSession');
+const Notification = require('../src/models/Notification');
+const Thought = require('../src/models/Thought');
 const Upload = require('../src/models/Upload');
 const User = require('../src/models/User');
 const sessionManager = require('../src/utils/sessionManager');
@@ -191,6 +193,30 @@ describe('POST /api/ai/transcribe Speech-to-Text', () => {
     assert.equal(largeOkRes.status, 200);
     assert.equal(capturedGeminiBody.contents[0].parts[1].inlineData.mimeType, 'audio/webm');
 
+    // Omitting mimeType with raw base64 defaults to audio/m4a -> audio/mp4 for Gemini
+    const omittedMimeRes = await requestApp('/api/ai/transcribe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dataBase64: audioBase64 }),
+    });
+    assert.equal(omittedMimeRes.status, 200);
+    assert.equal(capturedGeminiBody.contents[0].parts[1].inlineData.mimeType, 'audio/mp4');
+
+    // Network/provider failure returns clean 502 JSON without crashing
+    stubMethod(global, 'fetch', async (url, opts) => {
+      if (String(url).includes('generativelanguage.googleapis.com')) {
+        throw new Error('ECONNRESET');
+      }
+      return originalFetch(url, opts);
+    });
+    const networkErrRes = await requestApp('/api/ai/transcribe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ mimeType: 'audio/ogg;codecs=opus', dataBase64: audioBase64 }),
+    });
+    assert.equal(networkErrRes.status, 502);
+    assert.equal(networkErrRes.json.success, false);
+
     // Rate limited 429 from AI returns clean 503 JSON
     stubMethod(global, 'fetch', async (url, opts) => {
       if (String(url).includes('generativelanguage.googleapis.com')) {
@@ -256,20 +282,48 @@ describe('Multipart Audio Uploads, Range Streaming & CORS', () => {
       savedDocs.find((d) => String(d._id) === String(id)) || null
     );
 
-    // 1. Base64 audio/aac and audio/wav
-    for (const mime of ['audio/aac', 'audio/wav']) {
+    // 1. Base64 uploads across supported audio MIME types normalize to type: 'audio'
+    for (const mime of [
+      'audio/m4a',
+      'audio/mp4',
+      'audio/x-m4a',
+      'audio/aac',
+      'audio/webm',
+      'audio/ogg',
+      'audio/mpeg',
+      'audio/wav',
+    ]) {
+      const ext = mime.split('/')[1].replace('x-', '').replace('mpeg', 'mp3');
       const res = await requestApp('/api/uploads', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          name: `clip.${mime === 'audio/aac' ? 'aac' : 'wav'}`,
+          name: `clip.${ext}`,
           mimeType: mime,
           dataBase64: audioBytes.toString('base64'),
         }),
       });
       assert.equal(res.status, 201);
+      assert.equal(res.json.success, true);
       assert.equal(res.json.data.upload.type, 'audio');
+      assert.ok(res.json.data.upload.id);
+      assert.ok(res.json.data.upload.size);
+      assert.ok(res.json.data.upload.url.startsWith('/uploads/'));
     }
+
+    // Also normalize video/webm with type: 'audio' hint (browser MediaRecorder voice note)
+    const mediaRecorderRes = await requestApp('/api/uploads', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'voice-note.webm',
+        mimeType: 'video/webm;codecs=opus',
+        type: 'audio',
+        dataBase64: audioBytes.toString('base64'),
+      }),
+    });
+    assert.equal(mediaRecorderRes.status, 201);
+    assert.equal(mediaRecorderRes.json.data.upload.type, 'audio');
 
     // 2. Multipart/form-data upload (binary audio/x-m4a)
     const boundary = '----OverThinkTestBoundary12345';
@@ -312,6 +366,14 @@ describe('Multipart Audio Uploads, Range Streaming & CORS', () => {
     assert.equal(rangeGet.headers.get('content-length'), '5');
     assert.equal(rangeGet.buffer.toString('utf8'), '01234');
 
+    // 4b. HEAD returns headers without body
+    const headRes = await requestApp(uploadUrl, { method: 'HEAD' });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(headRes.headers.get('content-type'), 'audio/mp4');
+    assert.equal(headRes.headers.get('content-length'), '16');
+    assert.equal(headRes.buffer.length, 0);
+
     // 5. Out-of-bounds range returns 416
     const badRangeGet = await requestApp(uploadUrl, {
       headers: { Range: 'bytes=50-60' },
@@ -336,5 +398,59 @@ describe('Multipart Audio Uploads, Range Streaming & CORS', () => {
         .toLowerCase()
         .includes('content-range')
     );
+  });
+});
+
+describe('POST /api/thoughts Simplified Composer Compatibility', () => {
+  it('treats category, solverType, and urgency as optional when omitted, null, empty, or General Consultation', async () => {
+    const { headers, userId } = setupAuthStubs();
+    const createdPayloads = [];
+
+    stubMethod(Notification, 'create', async () => null);
+    stubMethod(Thought, 'create', async (doc) => {
+      createdPayloads.push(doc);
+      return {
+        _id: new mongoose.Types.ObjectId(),
+        ...doc,
+        toJSON() {
+          return { _id: this._id, ...doc };
+        },
+      };
+    });
+
+    for (const categoryInput of [undefined, null, '', '   ', 'null', 'General', 'General Consultation']) {
+      const body = {
+        message: 'Quick voice-note thought from simplified composer',
+        solverType: '',
+        urgency: null,
+        attachments: [
+          {
+            name: 'voice-note.m4a',
+            size: '16 B',
+            type: 'audio',
+            url: '/uploads/507f1f77bcf86cd799439099',
+          },
+        ],
+      };
+      if (categoryInput !== undefined) {
+        body.category = categoryInput;
+      }
+
+      const res = await requestApp('/api/thoughts', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+
+      assert.equal(res.status, 201);
+      assert.equal(res.json.success, true);
+      assert.equal(res.json.data.thought.category, 'other');
+      assert.equal(res.json.data.thought.solverType, 'human');
+      assert.equal(res.json.data.thought.urgency, 'Standard');
+      assert.equal(String(res.json.data.thought.user._id), String(userId));
+    }
+
+    assert.equal(createdPayloads.length, 7);
+    assert.ok(createdPayloads.every((doc) => doc.category === 'other'));
   });
 });

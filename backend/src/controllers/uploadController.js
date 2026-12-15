@@ -126,18 +126,26 @@ const createUpload = async (req, res, next) => {
     const normalizedMime = mimeType.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
     const isAudioMime = normalizedMime.startsWith('audio/') || ALLOWED_AUDIO_MIMES.has(normalizedMime);
     const isAudioExt = Boolean(AUDIO_EXTENSION_MIME_MAP[ext]);
+    const isAudioCompatibleVideo =
+      typeHint === 'audio' &&
+      (normalizedMime === 'video/webm' || normalizedMime === 'video/mp4');
     const type = normalizedMime.startsWith('image/')
       ? 'image'
-      : normalizedMime.startsWith('video/')
-        ? 'video'
-        : isAudioMime || (isAudioExt && (typeHint === 'audio' || normalizedMime === 'application/octet-stream'))
-          ? 'audio'
+      : isAudioMime ||
+          isAudioCompatibleVideo ||
+          (isAudioExt && (typeHint === 'audio' || normalizedMime === 'application/octet-stream'))
+        ? 'audio'
+        : normalizedMime.startsWith('video/')
+          ? 'video'
           : 'document';
+    const storedMimeType = isAudioCompatibleVideo
+      ? normalizedMime.replace(/^video\//, 'audio/')
+      : normalizedMime;
 
     const doc = await Upload.create({
       owner: req.user._id,
       name: rawName || 'attachment',
-      mimeType: normalizedMime,
+      mimeType: storedMimeType,
       sizeBytes: buffer.length,
       sizeLabel: formatSizeLabel(buffer.length),
       type,
@@ -230,7 +238,11 @@ const getUploadById = async (req, res, next) => {
     );
 
     const rangeHeader = req.headers?.range;
-    if (rangeHeader && totalLength > 0) {
+    if (rangeHeader) {
+      if (totalLength === 0) {
+        res.setHeader('Content-Range', 'bytes */0');
+        return res.status(416).end();
+      }
       const parsed = parseByteRange(rangeHeader, totalLength);
       if (parsed.error) {
         res.setHeader('Content-Range', `bytes */${totalLength}`);
@@ -240,10 +252,16 @@ const getUploadById = async (req, res, next) => {
       const chunk = buffer.subarray(parsed.start, parsed.end + 1);
       res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${totalLength}`);
       res.setHeader('Content-Length', String(chunk.length));
+      if (req.method === 'HEAD') {
+        return res.status(206).end();
+      }
       return res.status(206).send(chunk);
     }
 
     res.setHeader('Content-Length', String(totalLength));
+    if (req.method === 'HEAD') {
+      return res.status(200).end();
+    }
     return res.status(200).send(buffer);
   } catch (err) {
     return next(err);

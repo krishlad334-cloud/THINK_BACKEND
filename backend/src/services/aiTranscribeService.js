@@ -63,8 +63,12 @@ const parseAudioBase64Input = ({ dataBase64, mimeType }) => {
 
   const dataUrlMatch = rawData.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,(.*)$/is);
   const inferredMime = dataUrlMatch ? stripMimeCodecs(dataUrlMatch[1]) : '';
-  const requestedMime = stripMimeCodecs(mimeType);
-  const baseMime = requestedMime || inferredMime || 'audio/webm';
+  const rawRequested = stripMimeCodecs(mimeType);
+  const requestedMime =
+    rawRequested === 'null' || rawRequested === 'undefined' ? '' : rawRequested;
+  const effectiveRequested =
+    requestedMime === 'application/octet-stream' && inferredMime ? '' : requestedMime;
+  const baseMime = effectiveRequested || inferredMime || 'audio/m4a';
 
   if (!baseMime.startsWith('audio/') && !ALLOWED_TRANSCRIBE_MIMES.has(baseMime)) {
     throw new AppError(`Unsupported audio mimeType '${baseMime}'.`, 400);

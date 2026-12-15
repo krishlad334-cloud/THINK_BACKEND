@@ -5,6 +5,7 @@ const User = require('../models/User');
 const { AppError } = require('../middleware/errorHandler');
 const { sendResponse } = require('../utils/response');
 const { sanitizeStringArray, sanitizeTags, sanitizeAttachments } = require('../utils/sanitize');
+const { isEmptyInput, normalizeCategory } = require('../validators/common');
 const {
   conversationRoom,
   emitToUser,
@@ -167,6 +168,9 @@ const createThought = async (req, res, next) => {
     const message = (req.body.message || '').trim();
     const title = (req.body.title || message.split('\n')[0].slice(0, 80)).trim();
     const description = (req.body.description || message).trim();
+    const category = isEmptyInput(req.body.category)
+      ? 'other'
+      : normalizeCategory(req.body.category) || 'other';
 
     const thought = await Thought.create({
       user: req.user ? req.user._id : null,
@@ -174,11 +178,11 @@ const createThought = async (req, res, next) => {
       email,
       title,
       description,
-      category: req.body.category || 'other',
+      category,
       message,
       solverType: req.body.solverType || 'human',
       urgency: req.body.urgency || 'Standard',
-      tags: sanitizeTags(req.body.tags, req.body.category),
+      tags: sanitizeTags(req.body.tags, category),
       attachments: sanitizeAttachments(req.body.attachments),
     });
 
