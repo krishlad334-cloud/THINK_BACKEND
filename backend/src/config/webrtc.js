@@ -34,6 +34,12 @@ let twilioCache = {
   servers: null,
 };
 
+let cloudflareCache = {
+  key: '',
+  expiresAt: 0,
+  servers: null,
+};
+
 const clampNumber = (rawValue, fallback, min, max) => {
   const num = Number(rawValue);
   if (!Number.isFinite(num) || num <= 0) return fallback;
@@ -258,11 +264,13 @@ const fetchMeteredTurnServers = async () => {
         : [];
     const cleaned = list.map(sanitizeIceServerEntry).filter(Boolean);
 
-    meteredCache = {
-      key: endpoint,
-      expiresAt: Date.now() + DYNAMIC_ICE_CACHE_TTL_MS,
-      servers: cleaned,
-    };
+    if (cleaned.length > 0) {
+      meteredCache = {
+        key: endpoint,
+        expiresAt: Date.now() + DYNAMIC_ICE_CACHE_TTL_MS,
+        servers: cleaned,
+      };
+    }
     return cleaned;
   } catch (err) {
     console.warn('[WebRTC] Metered TURN lookup failed, falling back to STUN/static ICE:', err.message);
@@ -334,6 +342,63 @@ const fetchTwilioNtsServers = async () => {
   }
 };
 
+const fetchCloudflareTurnServers = async () => {
+  const tokenId = String(process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
+  const apiToken = String(process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+  if (!tokenId || !apiToken) return [];
+
+  if (
+    cloudflareCache.servers &&
+    cloudflareCache.key === tokenId &&
+    Date.now() < cloudflareCache.expiresAt
+  ) {
+    return cloudflareCache.servers;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  if (typeof timeout.unref === 'function') timeout.unref();
+
+  try {
+    const response = await fetch(
+      `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(tokenId)}/credentials/generate-ice-servers`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ttl: DEFAULT_TURN_TTL_SECONDS }),
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const payload = await response.json();
+    const rawList = Array.isArray(payload?.iceServers)
+      ? payload.iceServers
+      : payload?.iceServers
+        ? [payload.iceServers]
+        : [];
+    const cleaned = rawList.map(sanitizeIceServerEntry).filter(Boolean);
+
+    if (cleaned.length > 0) {
+      cloudflareCache = {
+        key: tokenId,
+        expiresAt: Date.now() + DYNAMIC_ICE_CACHE_TTL_MS,
+        servers: cleaned,
+      };
+    }
+    return cleaned;
+  } catch (err) {
+    console.warn('[WebRTC] Cloudflare TURN lookup failed, falling back to STUN/static ICE:', err.message);
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
 /**
  * Returns WebRTC RTCIceServer configuration and call timing settings.
  */
@@ -342,9 +407,10 @@ const getWebRTCConfig = async ({ userId = null } = {}) => {
     process.env.WEBRTC_DISABLE_DEFAULT_STUN === 'true' ? [] : [...DEFAULT_STUN_SERVERS];
   const customJsonServers = parseCustomIceServersJson();
   const staticTurnServers = buildStaticTurnServers({ userId });
-  const [meteredServers, twilioServers] = await Promise.all([
+  const [meteredServers, twilioServers, cloudflareServers] = await Promise.all([
     fetchMeteredTurnServers(),
     fetchTwilioNtsServers(),
+    fetchCloudflareTurnServers(),
   ]);
 
   const iceServers = prioritizeIceServers([
@@ -354,6 +420,7 @@ const getWebRTCConfig = async ({ userId = null } = {}) => {
     ...staticTurnServers,
     ...meteredServers,
     ...twilioServers,
+    ...cloudflareServers,
   ]);
 
   const { ringTimeoutMs, disconnectGraceMs } = getCallTimingConfig();
@@ -368,6 +435,7 @@ const getWebRTCConfig = async ({ userId = null } = {}) => {
 const clearIceServerCache = () => {
   meteredCache = { key: '', expiresAt: 0, servers: null };
   twilioCache = { key: '', expiresAt: 0, servers: null };
+  cloudflareCache = { key: '', expiresAt: 0, servers: null };
 };
 
 module.exports = {

@@ -794,11 +794,15 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
       ]);
 
       let endedEmitted = false;
+      let acceptedCount = 0;
       clientSocket.on('call:ended', () => {
         endedEmitted = true;
       });
       consultantSocket.on('call:ended', () => {
         endedEmitted = true;
+      });
+      clientSocket.on('call:accepted', () => {
+        acceptedCount += 1;
       });
 
       const incomingP = waitForSocketEvent(consultantSocket, 'call:incoming');
@@ -808,7 +812,7 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
       });
       await incomingP;
 
-      // Accept passing _id instead of callId -> both caller and callee receive call:accepted
+      // Accept passing _id instead of callId -> both caller and callee receive call:accepted ONCE
       const callerAcceptedP = waitForSocketEvent(clientSocket, 'call:accepted');
       const calleeAcceptedP = waitForSocketEvent(consultantSocket, 'call:accepted');
       const firstAcceptAck = await emitWithAck(consultantSocket, 'call:accept', {
@@ -816,6 +820,7 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
       });
       assert.equal(firstAcceptAck.success, true);
       assert.equal(firstAcceptAck.callId, String(callId));
+      assert.equal(firstAcceptAck.call.status, 'accepted');
       assert.ok(firstAcceptAck.call);
 
       const [callerAccepted, calleeAccepted] = await Promise.all([
@@ -824,9 +829,11 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
       ]);
       assert.equal(callerAccepted.callId, String(callId));
       assert.equal(calleeAccepted.callId, String(callId));
+      assert.equal(acceptedCount, 1);
 
-      // Duplicate / idempotent accept (even when status is 'accepted', 'connecting', or 'active')
-      for (const status of ['active', 'accepted', 'connecting', 'connected']) {
+      // Duplicate / idempotent accept (even when status is 'accepted', 'connecting', 'connected', or 'active')
+      // must NOT emit call:accepted a second time
+      for (const status of ['accepted', 'connecting', 'connected', 'active']) {
         storedCall.status = status;
         const dupAck = await emitWithAck(consultantSocket, 'call:accept', {
           callId: String(callId),
@@ -834,6 +841,16 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
         assert.equal(dupAck.success, true);
         assert.equal(dupAck.callId, String(callId));
         assert.ok(dupAck.call);
+
+        // Offer relays cleanly in every active status
+        const offerRelayedP = waitForSocketEvent(consultantSocket, 'call:offer');
+        const offerAck = await emitWithAck(clientSocket, 'call:offer', {
+          callId: String(callId),
+          offer: { type: 'offer', sdp: `v=0\r\nstatus=${status}\r\n` },
+        });
+        assert.equal(offerAck.success, true);
+        const relayedOffer = await offerRelayedP;
+        assert.equal(relayedOffer.callId, String(callId));
 
         // GET /api/calls/active returns non-null activeCall for all of these statuses
         const activeRes = await requestApp('/api/calls/active', {
@@ -848,6 +865,18 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
         assert.equal(activeRes.json.data.activeCall.callId, String(callId));
         assert.equal(activeRes.json.data.callId, String(callId));
       }
+      assert.equal(acceptedCount, 1);
+
+      // Secondary socket disconnect must NOT trigger call:ended while primary socket stays connected
+      const secondarySocket = ioClient(baseUrl, {
+        transports: ['websocket'],
+        auth: { token: clientToken, sid: clientSid, tabSecret: secret },
+        reconnection: false,
+      });
+      await waitForSocketEvent(secondarySocket, 'connect');
+      secondarySocket.disconnect();
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(endedEmitted, false);
 
       // Ring timeout must NOT fire or emit call:ended once call moved past 'ringing'
       const timeoutResult = await callService.handleRingTimeout(String(callId));
@@ -862,5 +891,62 @@ describe('Call History & call:invite / call:signal / Offline Unavailable Contrac
       await closeSocketServer(io);
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  it('auto-cleans stale/abandoned calls older than ringTimeoutMs + 10000 so new pickup never triggers USER_BUSY', async () => {
+    const clientId = new mongoose.Types.ObjectId();
+    const consultantId = new mongoose.Types.ObjectId();
+    const convId = new mongoose.Types.ObjectId();
+    const staleCallId = new mongoose.Types.ObjectId();
+    const freshCallId = new mongoose.Types.ObjectId();
+
+    const staleCall = wrapDoc({
+      _id: staleCallId,
+      caller: clientId,
+      callee: consultantId,
+      status: 'accepted',
+      startedAt: new Date(Date.now() - 70000),
+      connectedAt: null,
+    });
+
+    const calls = [staleCall];
+
+    stubMethod(Conversation, 'findById', async () => ({
+      _id: convId,
+      thought: new mongoose.Types.ObjectId(),
+      client: clientId,
+      consultant: consultantId,
+    }));
+    stubMethod(User, 'findById', () => ({
+      select: async () => ({ _id: consultantId, name: 'Consultant', role: 'consultant', avatar: '' }),
+    }));
+    stubMethod(CallLog, 'updateMany', async () => ({ modifiedCount: 0 }));
+    stubMethod(CallLog, 'updateOne', async (filter, update) => {
+      const target = calls.find((c) => String(c._id) === String(filter._id));
+      if (target && update?.$set) Object.assign(target, update.$set);
+      return { modifiedCount: target ? 1 : 0 };
+    });
+    stubMethod(CallLog, 'findOne', async (query) => {
+      if (query?.status?.$in) {
+        return calls.find((c) => query.status.$in.includes(c.status)) || null;
+      }
+      return null;
+    });
+    stubMethod(CallLog, 'create', async (payload) => {
+      const fresh = wrapDoc({ _id: freshCallId, ...payload });
+      calls.push(fresh);
+      return fresh;
+    });
+
+    const result = await callService.initiateCallSession({
+      callerUser: { _id: clientId, name: 'Client', role: 'user', avatar: '' },
+      conversationId: String(convId),
+      callType: 'audio',
+    });
+
+    assert.equal(result.busy, false);
+    assert.equal(String(result.call._id), String(freshCallId));
+    assert.equal(staleCall.status, 'failed');
+    assert.equal(staleCall.endReason, 'stale_abandoned');
   });
 });

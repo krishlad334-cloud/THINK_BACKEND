@@ -348,7 +348,7 @@ describe('Call Service Lifecycle & Authorization', () => {
       callId: String(callId),
       user: { _id: consultantId, name: 'Dr. Roy', role: 'consultant', avatar: '' },
     });
-    assert.equal(acceptResult.call.status, 'active');
+    assert.equal(acceptResult.call.status, 'accepted');
     assert.ok(acceptResult.call.acceptedAt);
 
     // Simulate 15 seconds elapsed since acceptance
@@ -852,7 +852,7 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       assert.equal(String(restRes.body.data.caller), String(clientId));
       assert.equal(String(restRes.body.data.callee), String(consultantId));
       assert.equal(restRes.body.data.callType, 'audio');
-      assert.equal(restRes.body.data.status, 'active');
+      assert.equal(restRes.body.data.status, 'accepted');
       assert.ok(restRes.body.data.startedAt);
       assert.ok(restRes.body.data.acceptedAt);
       assert.equal(restRes.body.data.ringTimeoutMs, 45000);
@@ -903,6 +903,43 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
     assert.equal(second.hasTurn, true);
     assert.equal(first.ringTimeoutMs, 45000);
     assert.equal(JSON.stringify(first).includes('metered_secret_987654'), false);
+  });
+
+  it('supports Cloudflare dynamic TURN credentials without leaking API token', async () => {
+    process.env.CLOUDFLARE_TURN_TOKEN_ID = 'cf-turn-token-id';
+    process.env.CLOUDFLARE_TURN_API_TOKEN = 'cf_secret_api_token_xyz';
+
+    stubMethod(global, 'fetch', async (url, opts) => {
+      assert.match(
+        String(url),
+        /^https:\/\/rtc\.live\.cloudflare\.com\/v1\/turn\/keys\/cf-turn-token-id\/credentials\/generate-ice-servers$/
+      );
+      assert.equal(opts.headers.Authorization, 'Bearer cf_secret_api_token_xyz');
+      return {
+        ok: true,
+        json: async () => ({
+          iceServers: {
+            urls: [
+              'stun:stun.cloudflare.com:3478',
+              'turn:turn.cloudflare.com:3478?transport=udp',
+              'turn:turn.cloudflare.com:3478?transport=tcp',
+              'turns:turn.cloudflare.com:5349?transport=tcp',
+            ],
+            username: 'cf-user',
+            credential: 'cf-pass',
+          },
+        }),
+      };
+    });
+
+    const config = await getWebRTCConfig();
+    assert.equal(config.hasTurn, true);
+    assert.equal(JSON.stringify(config).includes('cf_secret_api_token_xyz'), false);
+    const turnEntry = config.iceServers.find((entry) =>
+      Array.isArray(entry.urls) && entry.urls.some((u) => u.startsWith('turns:'))
+    );
+    assert.ok(turnEntry);
+    assert.equal(turnEntry.username, 'cf-user');
   });
 
   it('handles busy guard, room-independent signaling, page_unload cleanup, and REST fallback consistency', async () => {
@@ -1095,7 +1132,7 @@ describe('Real-Time Socket.IO Audio/Video Call Signaling (End-to-End)', () => {
       });
       assert.equal(activeRes.statusCode, 200);
       assert.equal(activeRes.body.data.callId, String(call1Id));
-      assert.equal(activeRes.body.data.status, 'active');
+      assert.equal(activeRes.body.data.status, 'accepted');
       assert.equal(activeRes.body.data.activeCall.callId, String(call1Id));
 
       // 7. call:end with reason: 'page_unload' emits call:ended with callId, reason, durationSeconds and clears busy lock

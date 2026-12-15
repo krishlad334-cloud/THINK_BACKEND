@@ -195,23 +195,101 @@ const sendBackgroundCallPush = ({ user, callId, conversationId = null, thoughtId
   }).catch(() => {});
 };
 
-const expireStaleRingingCalls = async () => {
+const getStaleCallCutoff = () => {
   const { ringTimeoutMs } = getCallTimingConfig();
-  const cutoff = new Date(Date.now() - (ringTimeoutMs + 15000));
-  await CallLog.updateMany(
-    {
-      status: 'ringing',
-      startedAt: { $lt: cutoff },
-    },
-    {
-      $set: {
-        status: 'missed',
-        endedAt: new Date(),
-        endReason: 'missed_timeout',
-        durationSeconds: 0,
+  return new Date(Date.now() - (ringTimeoutMs + 10000));
+};
+
+const isStaleAbandonedCall = (call, staleCutoff = getStaleCallCutoff()) => {
+  if (!call || TERMINAL_CALL_STATUSES.has(call.status)) return false;
+  const startedAtMs = call.startedAt ? new Date(call.startedAt).getTime() : 0;
+  if (!startedAtMs || Number.isNaN(startedAtMs)) return false;
+  if (call.status === 'ringing') {
+    return startedAtMs < staleCutoff.getTime();
+  }
+  if (['accepted', 'connecting'].includes(call.status)) {
+    return !call.connectedAt && startedAtMs < staleCutoff.getTime();
+  }
+  if (['connected', 'active'].includes(call.status)) {
+    return !call.connectedAt && startedAtMs < staleCutoff.getTime();
+  }
+  return false;
+};
+
+const expireStaleCalls = async () => {
+  const staleCutoff = getStaleCallCutoff();
+  const now = new Date();
+
+  await Promise.all([
+    CallLog.updateMany(
+      {
+        status: 'ringing',
+        startedAt: { $lt: staleCutoff },
       },
+      {
+        $set: {
+          status: 'missed',
+          endedAt: now,
+          endReason: 'missed_timeout',
+          durationSeconds: 0,
+        },
+      }
+    ).catch(() => {}),
+    CallLog.updateMany(
+      {
+        status: { $in: ['accepted', 'connecting', 'connected', 'active'] },
+        connectedAt: null,
+        startedAt: { $lt: staleCutoff },
+      },
+      {
+        $set: {
+          status: 'failed',
+          endedAt: now,
+          endReason: 'stale_abandoned',
+          durationSeconds: 0,
+        },
+      }
+    ).catch(() => {}),
+  ]);
+
+  callSessions.forEach((session, key) => {
+    if (
+      session?.createdAt &&
+      new Date(session.createdAt).getTime() < staleCutoff.getTime() &&
+      ['ringing', 'accepted', 'connecting'].includes(session.status)
+    ) {
+      clearRingTimer(key);
+      callSessions.delete(key);
     }
-  ).catch(() => {});
+  });
+};
+
+const findActiveCallForBusyCheck = async (userId) => {
+  const existing = await CallLog.findOne({
+    status: { $in: ACTIVE_CALL_STATUSES },
+    $or: [{ caller: userId }, { callee: userId }],
+  });
+  if (!existing) return null;
+
+  if (isStaleAbandonedCall(existing)) {
+    const isRinging = existing.status === 'ringing';
+    await CallLog.updateOne(
+      { _id: existing._id, status: existing.status },
+      {
+        $set: {
+          status: isRinging ? 'missed' : 'failed',
+          endedAt: new Date(),
+          endReason: isRinging ? 'missed_timeout' : 'stale_abandoned',
+          durationSeconds: 0,
+        },
+      }
+    ).catch(() => {});
+    clearRingTimer(existing._id);
+    callSessions.delete(String(existing._id));
+    return null;
+  }
+
+  return existing;
 };
 
 const emitCallLifecycleEvent = (call, eventName, extraPayload = {}) => {
@@ -622,13 +700,10 @@ const initiateCallSession = async ({
     };
   }
 
-  await expireStaleRingingCalls();
+  await expireStaleCalls();
 
   // Check if caller already has an active/ringing call
-  const existingCallerCall = await CallLog.findOne({
-    status: { $in: ACTIVE_CALL_STATUSES },
-    $or: [{ caller: callerUser._id }, { callee: callerUser._id }],
-  });
+  const existingCallerCall = await findActiveCallForBusyCheck(callerUser._id);
   if (existingCallerCall) {
     const existingSerialized =
       typeof existingCallerCall.toJSON === 'function'
@@ -651,10 +726,7 @@ const initiateCallSession = async ({
   }
 
   // Check if callee is currently busy on another call
-  const existingCalleeCall = await CallLog.findOne({
-    status: { $in: ACTIVE_CALL_STATUSES },
-    $or: [{ caller: context.calleeUser._id }, { callee: context.calleeUser._id }],
-  });
+  const existingCalleeCall = await findActiveCallForBusyCheck(context.calleeUser._id);
 
   if (existingCalleeCall) {
     const busyCall = await CallLog.create({
@@ -835,7 +907,7 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
     (idsEqual(preSession.calleeId, user._id) || user.role === 'admin')
   ) {
     clearedRingTimer = clearRingTimer(cleanCallId) || clearedRingTimer;
-    preSession.status = 'active';
+    preSession.status = 'accepted';
   }
 
   const now = new Date();
@@ -843,7 +915,7 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
     { _id: cleanCallId, callee: user._id, status: 'ringing' },
     {
       $set: {
-        status: 'active',
+        status: 'accepted',
         acceptedAt: now,
       },
     },
@@ -865,6 +937,7 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
       clearDisconnectTimer(existing.caller);
       clearDisconnectTimer(existing.callee);
       joinRoomForUserSockets(user._id, callRoom(existing._id));
+      if (existing.caller) joinRoomForUserSockets(existing.caller, callRoom(existing._id));
 
       if (!existing.acceptedAt) {
         existing.acceptedAt = now;
@@ -874,23 +947,8 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
         ).catch(() => {});
       }
 
-      const serializedExisting =
-        typeof existing.toJSON === 'function' ? existing.toJSON() : existing;
       const callerId = existing.caller ? extractIdString(existing.caller) : null;
       const calleeId = existing.callee ? extractIdString(existing.callee) : null;
-      const idempotentPayload = {
-        callId: String(existing._id),
-        call: serializedExisting,
-        conversationId: existing.conversation ? extractIdString(existing.conversation) : null,
-        callerId,
-        calleeId,
-        callType: existing.callType,
-        status: existing.status,
-        acceptedAt: existing.acceptedAt
-          ? new Date(existing.acceptedAt).toISOString()
-          : now.toISOString(),
-        acceptedBy: toUserSummary(user),
-      };
 
       console.info('[CallTrace] call:accept idempotent', {
         callId: String(existing._id),
@@ -900,9 +958,6 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
         status: existing.status,
         clearedRingTimer,
       });
-
-      if (callerId) emitContractEvent(callerId, 'call:accepted', idempotentPayload);
-      if (calleeId) emitContractEvent(calleeId, 'call:accepted', idempotentPayload);
 
       return { callId: String(existing._id), call: existing, alreadyActive: true };
     }
@@ -916,11 +971,12 @@ const acceptCallSession = async ({ callId, user, socketId = null }) => {
   const pendingOffer = pendingOffers.get(String(updated._id)) || null;
   clearedRingTimer = clearRingTimer(updated._id) || clearedRingTimer;
   const acceptedSession = callSessions.get(String(updated._id));
-  if (acceptedSession) acceptedSession.status = updated.status || 'active';
+  if (acceptedSession) acceptedSession.status = updated.status || 'accepted';
   clearDisconnectTimer(updated.caller);
   clearDisconnectTimer(updated.callee);
 
   joinRoomForUserSockets(user._id, callRoom(updated._id));
+  if (updated.caller) joinRoomForUserSockets(updated.caller, callRoom(updated._id));
 
   if (socketId) {
     emitToUser(
@@ -1236,6 +1292,31 @@ const relayWebRTCSignal = async ({
     void CallLog.updateOne({ _id: call._id }, { $inc: { iceRestartCount: 1 } }).catch(() => {});
   }
 
+  if (
+    call.status === 'ringing' &&
+    (eventName === 'call:offer' || (eventName === 'call:signal' && payload.type === 'offer'))
+  ) {
+    const offerSdp = payload.sdp || payload.offer || null;
+    if (offerSdp) {
+      pendingOffers.set(String(call._id), {
+        sdp: offerSdp,
+        fromUserId: extractIdString(fromUser._id),
+      });
+    }
+  }
+
+  if (
+    (eventName === 'call:answer' || (eventName === 'call:signal' && payload.type === 'answer')) &&
+    !call.connectedAt
+  ) {
+    const connectedNow = new Date();
+    call.connectedAt = connectedNow;
+    void CallLog.updateOne(
+      { _id: call._id, connectedAt: null },
+      { $set: { connectedAt: connectedNow } }
+    ).catch(() => {});
+  }
+
   if (eventName === 'call:upgrade-response' && payload.accepted === true) {
     const nextType = payload.targetType === 'audio' ? 'audio' : 'video';
     if (call.callType !== nextType) {
@@ -1315,8 +1396,43 @@ const relayWebRTCSignal = async ({
   };
 };
 
+const markCallConnected = async ({ callId, user }) => {
+  if (!OBJECT_ID_HEX_REGEX.test(String(callId || ''))) {
+    throw new AppError('Invalid call ID format.', 400);
+  }
+  const call = await CallLog.findById(callId);
+  if (!call) {
+    throw new AppError('Call session not found.', 404);
+  }
+  if (!isCallParticipant(call, user)) {
+    throw new AppError('You are not a participant in this call.', 403);
+  }
+  if (TERMINAL_CALL_STATUSES.has(call.status)) {
+    return { callId: String(call._id), status: call.status, alreadyEnded: true };
+  }
+
+  const now = new Date();
+  const nextStatus = ['accepted', 'connecting'].includes(call.status) ? 'connected' : call.status;
+  if (!call.connectedAt || call.status !== nextStatus) {
+    call.connectedAt = call.connectedAt || now;
+    call.status = nextStatus;
+    await CallLog.updateOne(
+      { _id: call._id, status: { $in: ACTIVE_CALL_STATUSES } },
+      {
+        $set: {
+          status: nextStatus,
+          ...(call.connectedAt ? { connectedAt: call.connectedAt } : { connectedAt: now }),
+        },
+      }
+    ).catch(() => {});
+  }
+  const session = callSessions.get(String(call._id));
+  if (session) session.status = nextStatus;
+  return { callId: String(call._id), status: nextStatus, connectedAt: call.connectedAt };
+};
+
 const getActiveCallForUser = async (userId) => {
-  await expireStaleRingingCalls();
+  await expireStaleCalls();
 
   const call = await CallLog.findOne({
     status: { $in: ACTIVE_CALL_STATUSES },
@@ -1350,7 +1466,7 @@ const handleUserDisconnected = async (user) => {
     status: { $in: ACTIVE_CALL_STATUSES },
     $or: [{ caller: user._id }, { callee: user._id }],
   });
-  if (!openCall) return;
+  if (!openCall || isUserOnline(userId)) return;
 
   const timer = setTimeout(async () => {
     disconnectTimers.delete(userId);
@@ -1482,10 +1598,12 @@ module.exports = {
   buildCallChatSummaryText,
   clearAllCallTimers,
   resolveConversationAndCallee,
+  expireStaleCalls,
   initiateCallSession,
   acceptCallSession,
   rejectCallSession,
   endCallSession,
+  markCallConnected,
   updateCallMediaState,
   relayWebRTCSignal,
   getActiveCallForUser,

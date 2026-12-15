@@ -23,6 +23,7 @@ const {
   acceptCallSession,
   rejectCallSession,
   endCallSession,
+  markCallConnected,
   updateCallMediaState,
   relayWebRTCSignal,
   handleUserDisconnected,
@@ -367,7 +368,7 @@ const initSocketServer = (httpServer) => {
             : acceptedCall?.thoughtIdRaw || null,
           call: acceptedCall,
           callType: acceptedCall?.callType || null,
-          status: acceptedCall?.status || 'active',
+          status: acceptedCall?.status || 'accepted',
         };
         socket.emit('call:connected', connectedPayload);
         socket.emit('call-connected', connectedPayload);
@@ -425,7 +426,8 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:offer',
       withSocketHandler(socket, 'call:offer', (payload) => {
-        if (!payload?.sdp) {
+        const offerSdp = payload?.sdp || payload?.offer;
+        if (!offerSdp) {
           throw new AppError('WebRTC offer SDP is required.', 400);
         }
         return relayWebRTCSignal({
@@ -433,7 +435,8 @@ const initSocketServer = (httpServer) => {
           fromUser: user,
           eventName: 'call:offer',
           payload: {
-            sdp: payload.sdp,
+            sdp: offerSdp,
+            offer: offerSdp,
             isRenegotiation: Boolean(payload.isRenegotiation),
             iceRestart: Boolean(payload.iceRestart),
           },
@@ -444,16 +447,27 @@ const initSocketServer = (httpServer) => {
     socket.on(
       'call:answer',
       withSocketHandler(socket, 'call:answer', (payload) => {
-        if (!payload?.sdp) {
+        const answerSdp = payload?.sdp || payload?.answer;
+        if (!answerSdp) {
           throw new AppError('WebRTC answer SDP is required.', 400);
         }
         return relayWebRTCSignal({
           callId: resolvePayloadCallId(payload),
           fromUser: user,
           eventName: 'call:answer',
-          payload: { sdp: payload.sdp },
+          payload: { sdp: answerSdp, answer: answerSdp },
         });
       })
+    );
+
+    socket.on(
+      'call:connected',
+      withSocketHandler(socket, 'call:connected', (payload) =>
+        markCallConnected({
+          callId: resolvePayloadCallId(payload),
+          user,
+        })
+      )
     );
 
     socket.on(

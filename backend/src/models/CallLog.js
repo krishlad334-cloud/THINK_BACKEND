@@ -105,6 +105,10 @@ const callLogSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    connectedAt: {
+      type: Date,
+      default: null,
+    },
     endedAt: {
       type: Date,
       default: null,
