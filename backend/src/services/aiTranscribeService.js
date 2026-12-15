@@ -115,22 +115,36 @@ const cleanTranscriptText = (rawText) => {
 const firstNonEmptyEnv = (...names) => {
   for (const name of names) {
     const val = String(process.env[name] || '').trim();
-    if (val) return val;
+    if (val && !val.startsWith('replace_with_')) return val;
   }
   return '';
 };
 
-const resolveProviderConfigs = () => {
-  const geminiKey = firstNonEmptyEnv(
+const resolveProviderKeys = () => ({
+  geminiKey: firstNonEmptyEnv(
     'GEMINI_API_KEY',
     'GOOGLE_API_KEY',
     'GOOGLE_AI_API_KEY',
     'GENAI_API_KEY',
     'GEMINI_KEY',
-    'AI_API_KEY'
-  );
-  const groqKey = firstNonEmptyEnv('GROQ_API_KEY', 'GROQ_KEY');
-  const openaiKey = firstNonEmptyEnv('OPENAI_API_KEY', 'OPENAI_KEY');
+    'AI_API_KEY',
+    'VITE_GEMINI_API_KEY'
+  ),
+  groqKey: firstNonEmptyEnv('GROQ_API_KEY', 'GROQ_KEY'),
+  openaiKey: firstNonEmptyEnv('OPENAI_API_KEY', 'OPENAI_KEY'),
+});
+
+const getTranscribeProviderStatus = () => {
+  const { geminiKey, groqKey, openaiKey } = resolveProviderKeys();
+  return {
+    geminiConfigured: Boolean(geminiKey),
+    groqConfigured: Boolean(groqKey),
+    openaiConfigured: Boolean(openaiKey),
+  };
+};
+
+const resolveProviderConfigs = () => {
+  const { geminiKey, groqKey, openaiKey } = resolveProviderKeys();
 
   const preferred = String(process.env.AI_TRANSCRIBE_PROVIDER || '')
     .trim()
@@ -326,6 +340,7 @@ module.exports = {
   MAX_TRANSCRIBE_BYTES,
   stripMimeCodecs,
   parseAudioBase64Input,
+  getTranscribeProviderStatus,
   resolveProviderConfigs,
   transcribeAudioPayload,
 };

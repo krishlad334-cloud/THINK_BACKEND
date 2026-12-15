@@ -15,6 +15,8 @@ const jobRoutes = require('./routes/jobRoutes');
 const callRoutes = require('./routes/callRoutes');
 const userRoutes = require('./routes/userRoutes');
 const aiRoutes = require('./routes/aiRoutes');
+const { getTranscribeStatus } = require('./controllers/aiController');
+const { getTranscribeProviderStatus } = require('./services/aiTranscribeService');
 const { getUploadById } = require('./controllers/uploadController');
 const { corsOptions } = require('./config/cors');
 const { requireDatabaseReady } = require('./middleware/dbReady');
@@ -48,6 +50,7 @@ const apiHealthHandler = (_req, res) => {
     database: DB_STATUS_MAP[dbReadyState] || 'unknown',
     dbReady: dbReadyState === 1,
     dbName: dbReadyState === 1 ? mongoose.connection.name : null,
+    aiTranscribe: getTranscribeProviderStatus(),
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
@@ -74,6 +77,7 @@ app.use(express.text({ type: 'text/plain', limit: '32kb' }));
 
 app.get('/health', lightweightHealthHandler);
 app.get('/api/health', apiHealthHandler);
+app.get('/api/ai/transcribe/status', apiLimiter, getTranscribeStatus);
 
 app.use('/api', apiLimiter);
 app.use('/api', requireDatabaseReady);

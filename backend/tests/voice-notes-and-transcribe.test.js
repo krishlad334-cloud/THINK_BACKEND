@@ -99,6 +99,7 @@ const clearAiProviderKeys = () => {
     'GENAI_API_KEY',
     'GEMINI_KEY',
     'AI_API_KEY',
+    'VITE_GEMINI_API_KEY',
     'GROQ_API_KEY',
     'GROQ_KEY',
     'OPENAI_API_KEY',
@@ -110,6 +111,41 @@ const clearAiProviderKeys = () => {
 };
 
 describe('POST /api/ai/transcribe Speech-to-Text', () => {
+  it('exposes unauthenticated boolean configuration status on GET /api/ai/transcribe/status and /api/health', async () => {
+    clearAiProviderKeys();
+
+    const emptyStatus = await requestApp('/api/ai/transcribe/status');
+    assert.equal(emptyStatus.status, 200);
+    assert.equal(emptyStatus.json.success, true);
+    assert.deepEqual(emptyStatus.json.data, {
+      geminiConfigured: false,
+      groqConfigured: false,
+      openaiConfigured: false,
+    });
+
+    process.env.VITE_GEMINI_API_KEY = 'secret_vite_gemini_value_never_expose';
+    process.env.GROQ_KEY = 'secret_groq_value_never_expose';
+
+    const configuredStatus = await requestApp('/api/ai/transcribe/status');
+    assert.equal(configuredStatus.status, 200);
+    assert.deepEqual(configuredStatus.json.data, {
+      geminiConfigured: true,
+      groqConfigured: true,
+      openaiConfigured: false,
+    });
+    assert.equal(configuredStatus.text.includes('secret_vite_gemini_value_never_expose'), false);
+    assert.equal(configuredStatus.text.includes('secret_groq_value_never_expose'), false);
+
+    const healthRes = await requestApp('/api/health');
+    assert.equal(healthRes.status, 200);
+    assert.deepEqual(healthRes.json.data.aiTranscribe, {
+      geminiConfigured: true,
+      groqConfigured: true,
+      openaiConfigured: false,
+    });
+    assert.equal(healthRes.text.includes('secret_vite_gemini_value_never_expose'), false);
+  });
+
   it('requires authentication and validates base64 / size bounds cleanly', async () => {
     const { headers } = setupAuthStubs();
 

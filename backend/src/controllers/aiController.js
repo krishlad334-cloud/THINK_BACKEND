@@ -1,5 +1,17 @@
 const { sendResponse } = require('../utils/response');
-const { transcribeAudioPayload } = require('../services/aiTranscribeService');
+const {
+  getTranscribeProviderStatus,
+  transcribeAudioPayload,
+} = require('../services/aiTranscribeService');
+
+const getTranscribeStatus = (_req, res) => {
+  return sendResponse(
+    res,
+    200,
+    'Speech-to-text configuration status.',
+    getTranscribeProviderStatus()
+  );
+};
 
 const transcribeAudio = async (req, res, next) => {
   try {
@@ -16,5 +28,6 @@ const transcribeAudio = async (req, res, next) => {
 };
 
 module.exports = {
+  getTranscribeStatus,
   transcribeAudio,
 };
